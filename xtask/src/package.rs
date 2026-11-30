@@ -199,6 +199,21 @@ fn run(cmd: &mut Command) -> Result<(), String> {
     }
 }
 
+/// Pack `<stage>/<name>` into `archive`. `--no-xattrs` keeps macOS bsdtar from
+/// writing `LIBARCHIVE.xattr.*` pax records (`com.apple.provenance` is on every
+/// file), which GNU tar warns about on each extract; `COPYFILE_DISABLE` keeps
+/// out the `._` resource files, which it does not cover (acs-sill).
+fn tar_gz(archive: &Path, stage: &Path, name: &str) -> Result<(), String> {
+    run(Command::new("tar")
+        .env("COPYFILE_DISABLE", "1")
+        .arg("--no-xattrs")
+        .arg("-czf")
+        .arg(archive)
+        .arg("-C")
+        .arg(stage)
+        .arg(name))
+}
+
 /// Build the assets from `dist` into `out`; returns the files written.
 pub fn package(
     dist: &Path,
@@ -241,14 +256,7 @@ pub fn package(
         }
         let file = format!("{name}.tar.gz");
         let archive = out.join(&file);
-        // COPYFILE_DISABLE keeps macOS tar from adding ._ resource files.
-        run(Command::new("tar")
-            .env("COPYFILE_DISABLE", "1")
-            .arg("-czf")
-            .arg(&archive)
-            .arg("-C")
-            .arg(&stage)
-            .arg(&name))?;
+        tar_gz(&archive, &stage, &name)?;
         archives.push((t.clone(), file));
         written.push(archive);
     }
@@ -554,6 +562,50 @@ mod tests {
             let why = install_script(&source_installer(), bad, bad).unwrap_err();
             assert!(why.contains("line break"), "{bad:?}: {why}");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A staged file carrying an xattr must not put `LIBARCHIVE.xattr` pax
+    /// records in the archive (acs-sill). The xattr is only settable here on
+    /// macOS, where the records came from; elsewhere the archive is still
+    /// checked, which holds the line for the extract side.
+    #[test]
+    fn archive_headers_carry_no_xattr_records() {
+        let dir = std::env::temp_dir().join(format!("acs-sill-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let stage = dir.join("stage");
+        let pkg = stage.join("acs-0.0.0-x");
+        std::fs::create_dir_all(&pkg).unwrap();
+        let bin = pkg.join("acs");
+        std::fs::write(&bin, "binary").unwrap();
+        #[cfg(target_os = "macos")]
+        {
+            let st = Command::new("xattr")
+                .args(["-w", "com.apple.provenance", "x"])
+                .arg(&bin)
+                .status()
+                .unwrap();
+            assert!(st.success(), "could not set an xattr on the staged file");
+            let st = Command::new("xattr")
+                .args(["-w", "com.example.sill", "x"])
+                .arg(&pkg)
+                .status()
+                .unwrap();
+            assert!(st.success());
+        }
+        let archive = dir.join("a.tar.gz");
+        tar_gz(&archive, &stage, "acs-0.0.0-x").unwrap();
+        let raw = Command::new("gzip")
+            .arg("-dc")
+            .arg(&archive)
+            .output()
+            .unwrap()
+            .stdout;
+        assert!(raw.windows(5).any(|w| w == b"acs-0"), "archive is empty");
+        assert!(
+            !raw.windows(17).any(|w| w == b"LIBARCHIVE.xattr."),
+            "archive headers carry xattr records"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
