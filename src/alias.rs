@@ -111,16 +111,27 @@ pub fn resolve_remembering(
                 return Ok(None);
             };
             let hop = jump_hop(&jump);
-            log(format!(
-                "{name}: tunnelling through {hop} (tunnel_via {}, {})",
-                via.value,
-                via.origin.clone().unwrap_or_default()
-            ));
-            let chain = match jump.jump {
-                Some(before) => format!("{before},{hop}"),
-                None => hop,
-            };
-            Some(chain)
+            // The jump host is this machine (acs-ios4): going through it
+            // would ssh back into ourselves, so the alias is dialled as if
+            // it had no `tunnel_via`. Only a first hop can be dropped.
+            if jump.jump.is_none() && is_this_machine(&jump.host, config, alias, network) {
+                log(format!(
+                    "{name}: {hop} is this machine, not tunnelling through {}",
+                    via.value
+                ));
+                None
+            } else {
+                log(format!(
+                    "{name}: tunnelling through {hop} (tunnel_via {}, {})",
+                    via.value,
+                    via.origin.clone().unwrap_or_default()
+                ));
+                let chain = match jump.jump {
+                    Some(before) => format!("{before},{hop}"),
+                    None => hop,
+                };
+                Some(chain)
+            }
         }
         None => None,
     };
@@ -157,6 +168,22 @@ pub fn resolve_remembering(
     let mut chosen = pick(name, alias, user, how, log)?;
     chosen.jump = through;
     Ok(Some(chosen))
+}
+
+/// Whether `host` is this machine: one of the addresses it resolves to,
+/// within the alias's `reachability_timeout`, is loopback or one of this
+/// machine's own (acs-ios4).
+fn is_this_machine(
+    host: &str,
+    config: &Config,
+    alias: &Alias,
+    network: &dyn Fn() -> Network,
+) -> bool {
+    let n = network();
+    let timeout = config.reachability_timeout_for(alias).value;
+    (n.resolve)(host, timeout)
+        .iter()
+        .any(|a| a.is_loopback() || n.local.iter().any(|l| l.addr == *a))
 }
 
 /// A chosen entry as one hop of ssh's `-J`: `[user@]host`, an IPv6
@@ -2520,6 +2547,76 @@ aliases:
         let e = r.unwrap_err();
         assert!(e.contains("no host for 'goratschin' is reachable"), "{e}");
         assert!(e.contains("goratschin.internal, goratschin.lan"), "{e}");
+    }
+
+    /// `tunnel`, on a machine whose networks and resolver are `net`'s.
+    fn tunnel_from(
+        name: &str,
+        fake: &Arc<Fake>,
+        net: fn() -> Network,
+    ) -> (Result<HostEntry, String>, Vec<String>) {
+        let c = config(TUNNEL);
+        let mut log = Vec::new();
+        let r = resolve(name, &c, fake.reachable(), &net, &mut |m| log.push(m));
+        (r.map(|e| e.unwrap()), log)
+    }
+
+    /// acs-ios4: run on goratschin itself, whose overlay address its
+    /// internal name resolves to, `acs fellmer` went `-J` through
+    /// goratschin — an ssh back into this machine, which failed. A jump
+    /// host that is this machine is dropped, and the alias's hosts are
+    /// checked from here as without `tunnel_via`.
+    #[test]
+    fn tunnel_via_through_this_machine_dials_directly() {
+        fn me() -> Network {
+            on(
+                &["10.80.0.101/32", "192.168.1.45/24"],
+                &[("goratschin.internal", "10.80.0.101")],
+                0,
+            )
+        }
+        let fake = Fake::up(&["goratschin.internal", "fellmer.local"]);
+        let (r, log) = tunnel_from("fellmer", &fake, me);
+        let e = r.unwrap();
+        assert_eq!(e.destination(), "fellmer.local");
+        assert_eq!(e.jump, None);
+        assert!(fake.pinged().contains(&"fellmer.local".to_string()));
+        assert!(
+            log.contains(
+                &"fellmer: gate@goratschin.internal is this machine, not tunnelling through goratschin"
+                    .to_string()
+            ),
+            "{log:?}"
+        );
+        // Behind it, the chain starts at the next hop.
+        let (r, _) = tunnel_from("deep", &fake, me);
+        assert_eq!(r.unwrap().jump.as_deref(), Some("fellmer.local"));
+    }
+
+    /// Loopback is this machine too; an address that is merely on one of
+    /// this machine's networks is another machine, still tunnelled through.
+    #[test]
+    fn tunnel_via_drops_only_a_jump_host_that_is_this_machine() {
+        fn lo() -> Network {
+            on(&[], &[("goratschin.internal", "127.0.0.1")], 0)
+        }
+        fn neighbour() -> Network {
+            on(
+                &["192.168.1.45/24"],
+                &[("goratschin.internal", "192.168.1.9")],
+                0,
+            )
+        }
+        let up = || Fake::up(&["goratschin.internal", "fellmer.local"]);
+        assert_eq!(tunnel_from("fellmer", &up(), lo).0.unwrap().jump, None);
+        assert_eq!(
+            tunnel_from("fellmer", &up(), neighbour)
+                .0
+                .unwrap()
+                .jump
+                .as_deref(),
+            Some("gate@goratschin.internal")
+        );
     }
 
     /// An IPv6 literal is bracketed in `-J`, where a bare colon is a port.
