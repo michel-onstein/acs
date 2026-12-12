@@ -684,7 +684,10 @@ root@fellmer` logs in as `root` on fellmer only. The jump host's
 `-J` passes none of them. A `-J`, `-o ProxyJump` or `-o ProxyCommand` on
 the command line replaces the alias's jump. A knock is not sent through
 the jump: a tunnelled alias's knock needs `/host=` to name what to knock.
-`-v` names the jump host chosen and the `-J` passed.
+`-v` names the jump host chosen and the `-J` passed. Run on the jump host
+itself — `acs fellmer` on goratschin — there is nothing to go through: a
+jump host whose name resolves to this machine is skipped, and fellmer is
+dialled directly.
 
 ### Port knocking
 

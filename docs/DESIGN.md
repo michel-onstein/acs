@@ -2605,6 +2605,15 @@ host, as `ssh -J`:
   (reached through tunnel_via, so not checked from here)`, after `tunnelling
   through <hop> (tunnel_via <via>, <file>:<line>)` and, from the client,
   `ssh -J <chain>`.
+- **A jump host that is this machine is dropped** (acs-ios4): when the
+  first hop's host resolves (within `reachability_timeout`) to loopback or
+  to one of this machine's own interface addresses, going through it
+  would be an ssh back into ourselves — run on goratschin, `acs fellmer`
+  did exactly that and failed. The alias is then dialled as without
+  `tunnel_via`, its hosts checked from here as usual, and `-v` says
+  `<hop> is this machine, not tunnelling through <via>`. An address merely
+  on one of this machine's networks is another machine and still a hop;
+  in a chain only the first hop can be dropped.
 - **Chains**: the alias gone through may have a `tunnel_via` of its own;
   each level is resolved the same way and the hops join in order,
   `-J a,b`. A cycle is refused when the file is read (§7.2) and again
