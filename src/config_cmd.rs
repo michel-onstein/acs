@@ -54,7 +54,9 @@ alias settings: identity_file <key> (the ssh key of its hosts that name none),
                 reachability_timeout, reachability_interval,
                 local_forwards (over the global setting; none for no forward),
                 knock (7000,8000:udp,9000, with /delay=100ms /wait=1s /host=<jump>
-                after it for the timing and target; none for no knock)
+                after it for the timing and target; none for no knock),
+                tunnel_via <alias> (reach its hosts through the host that
+                alias chooses, as ssh -J; they are not pinged from here)
 host settings: --local-networks lists the networks that make a host the local
                one: it is tried first when this machine is on one of them
                (172.16.0.0/16, fd00::/48; acs config host add)
@@ -135,6 +137,9 @@ fn typed(key: &str, value: &str) -> Result<Node, String> {
         // The one rule of a login name (and so an empty one is refused too).
         config::Kind::Name => config::login_name(value)
             .map(config::Val::Path)
+            .map_err(|e| format!("{key}: {e}"))?,
+        config::Kind::Alias => config::validate_alias(value)
+            .map(|()| config::Val::Path(value.to_string()))
             .map_err(|e| format!("{key}: {e}"))?,
     };
     Ok(val_node(v))
@@ -774,7 +779,12 @@ pub fn host_list(c: &Config) -> String {
             false => "ping",
         };
         for e in crate::alias::ranked(&a.entries) {
-            let mut check = (if e.reachability_check { probe } else { "none" }).to_string();
+            // Behind a jump nothing is checked from here (acs-s9hl).
+            let mut check = match (&a.tunnel_via, e.reachability_check) {
+                (Some(via), _) => format!("via:{}", via.value),
+                (None, true) => probe.to_string(),
+                (None, false) => "none".to_string(),
+            };
             if e.prefer {
                 check.push_str(" prefer");
             }
@@ -980,6 +990,7 @@ fn edit_with(doc: &mut Document, cmd: &Cmd, orphans: &mut Vec<String>) -> Result
                     file: PathBuf::new(),
                     line: 0,
                 },
+                jump: None,
             };
             let items = entry_list(alias, alias_node(aliases_mut(doc)?, alias))?;
             if items.iter().any(|n| entry_host(n) == Some(host.as_str())) {
@@ -2008,7 +2019,7 @@ aliases:
         );
         let e = parse(&args("host set d command_bell false")).unwrap_err();
         assert!(
-            e.contains("unknown alias setting 'command_bell' (settings: identity_file, user, redraw_on_reconnect, reachability_timeout, reachability_tcp, persist, reachability_interval, prefer_local_network, local_forwards, knock)"),
+            e.contains("unknown alias setting 'command_bell' (settings: identity_file, user, redraw_on_reconnect, reachability_timeout, reachability_tcp, persist, reachability_interval, prefer_local_network, local_forwards, tunnel_via, knock)"),
             "{e}"
         );
     }
@@ -2135,6 +2146,30 @@ aliases:
             .map(|l| l.split_whitespace().nth(3).unwrap())
             .collect();
         assert_eq!(check, ["tcp", "none", "ping"], "{out}");
+    }
+
+    /// acs-s9hl: `tunnel_via` is set like any alias setting, refused for a
+    /// name no alias could have, and a tunnelled alias's hosts are listed
+    /// as reached through it, never pinged. (The merged file's check —
+    /// no such alias, a cycle — is tests/config_cmd.rs.)
+    #[test]
+    fn tunnel_via_is_set_checked_and_listed() {
+        let yaml = "aliases:\n  g: [{host: g.lan}]\n  f: [{host: f.local}]\n";
+        let set = apply(yaml, "host set f tunnel_via g").unwrap();
+        assert!(set.contains("  f:\n    tunnel_via: g\n    hosts:"), "{set}");
+        let e = apply(yaml, "host set f tunnel_via a@b").unwrap_err();
+        assert!(e.contains("bad alias name 'a@b'"), "{e}");
+        let dir = crate::testutil::TempDir::new();
+        let f = dir.path().join("c.yaml");
+        std::fs::write(&f, &set).unwrap();
+        let c = Config::load_files(std::slice::from_ref(&f)).unwrap();
+        let out = host_list(&c);
+        let check: Vec<&str> = out
+            .lines()
+            .skip(1)
+            .map(|l| l.split_whitespace().nth(3).unwrap())
+            .collect();
+        assert_eq!(check, ["ping", "via:g"], "{out}");
     }
 
     /// acs-odd: `local_forwards` is a list, so it is set, read and written

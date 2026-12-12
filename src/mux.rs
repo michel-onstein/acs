@@ -226,7 +226,7 @@ pub fn socket_name(tr: &Transport) -> String {
     };
     feed(&mut h, FORMAT.as_bytes());
     feed(&mut h, tr.ssh.as_bytes());
-    for o in &tr.user_opts {
+    for o in &tr.opts() {
         feed(&mut h, o.as_bytes());
     }
     feed(

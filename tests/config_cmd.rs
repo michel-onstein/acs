@@ -900,6 +900,8 @@ fn every_setting_in_the_table_round_trips() {
     use acs::config::{Kind, SETTINGS};
     let h = Home::new();
     h.ok(&["config", "host", "add", "d", "d.lan"]);
+    // An alias for `tunnel_via` to name: d through itself is a cycle.
+    h.ok(&["config", "host", "add", "e", "e.lan"]);
     let pristine = std::fs::read_to_string(h.local()).unwrap();
     for d in SETTINGS {
         let value = |current: &str| match d.kind {
@@ -910,6 +912,7 @@ fn every_setting_in_the_table_round_trips() {
             Kind::Forwards => "8080:localhost:80",
             Kind::Path => "~/.ssh/k",
             Kind::Name => "svc",
+            Kind::Alias => "e",
         };
         if d.global.is_some() {
             let before = h.ok(&["config", "get", d.key]);
@@ -1027,4 +1030,26 @@ fn output_to_a_closed_pipe_is_not_a_panic() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "{err}");
     assert!(!err.contains("panicked"), "{err}");
+}
+
+/// acs-s9hl: `host set <alias> tunnel_via` is checked against the whole
+/// configuration before it is saved: an alias that is not there, or a
+/// chain that comes back round, is refused and the file left as it was.
+#[test]
+fn tunnel_via_naming_no_alias_or_making_a_cycle_is_not_saved() {
+    let h = Home::new();
+    std::fs::create_dir_all(h.local().parent().unwrap()).unwrap();
+    let good = "aliases:\n  g:\n    - host: g.lan\n  f:\n    tunnel_via: g\n    hosts:\n      - host: f.local\n";
+    std::fs::write(h.local(), good).unwrap();
+    h.fails(
+        &["config", "host", "set", "f", "tunnel_via", "nope"],
+        2,
+        "aliases.f: tunnel_via: no alias 'nope' to tunnel through once this edit is made (not saved)",
+    );
+    h.fails(
+        &["config", "host", "set", "g", "tunnel_via", "f"],
+        2,
+        "the aliases tunnel through each other (g -> f -> g) once this edit is made (not saved)",
+    );
+    assert_eq!(std::fs::read_to_string(h.local()).unwrap(), good);
 }

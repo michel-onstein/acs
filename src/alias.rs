@@ -90,19 +90,55 @@ pub fn resolve_remembering(
     let Some(alias) = config.alias(alias_name) else {
         return Ok(None);
     };
+    // The jump host first (acs-s9hl): `tunnel_via`'s alias is resolved as
+    // `acs <via>` would be, pings and all, so a redial after a network
+    // change picks the jump host afresh.
+    config.tunnel_chain(alias_name)?;
+    let through = match &alias.tunnel_via {
+        Some(via) => {
+            // Never `None`: `tunnel_chain` found the alias.
+            let Some(jump) = resolve_remembering(
+                &via.value,
+                config,
+                Arc::clone(&reachable),
+                network,
+                memory,
+                ssh,
+                knock,
+                log,
+            )?
+            else {
+                return Ok(None);
+            };
+            let hop = jump_hop(&jump);
+            log(format!(
+                "{name}: tunnelling through {hop} (tunnel_via {}, {})",
+                via.value,
+                via.origin.clone().unwrap_or_default()
+            ));
+            let chain = match jump.jump {
+                Some(before) => format!("{before},{hop}"),
+                None => hop,
+            };
+            Some(chain)
+        }
+        None => None,
+    };
     if let Some(u) = user {
         log(format!("{name}: logging in as {u}, from the command line"));
     }
     let timeout = config.reachability_timeout_for(alias).value;
     // This machine's own addresses are needed either way; only
-    // `prefer_local_network` also resolves the hosts' names.
-    let by_host = config.prefer_local_network_for(alias).value;
+    // `prefer_local_network` also resolves the hosts' names — not for a
+    // tunnelled alias, whose names are the jump host's to resolve.
+    let by_host = config.prefer_local_network_for(alias).value && through.is_none();
     let by_caller = alias.entries.iter().any(|e| !e.local_networks.is_empty());
     let locality = (by_host || by_caller)
         .then(network)
         .filter(|n| !n.local.is_empty())
         .map(|network| Locality { network, by_host });
-    let memory = memory.map(|m| Remembered {
+    // Nothing is pinged behind a jump, so there is no wait to remember.
+    let memory = memory.filter(|_| through.is_none()).map(|m| Remembered {
         memory: m.clone(),
         alias: alias_name.to_string(),
     });
@@ -116,8 +152,24 @@ pub fn resolve_remembering(
         locality,
         memory,
         knock: knock.cloned(),
+        via: through.is_some(),
     };
-    pick(name, alias, user, how, log).map(Some)
+    let mut chosen = pick(name, alias, user, how, log)?;
+    chosen.jump = through;
+    Ok(Some(chosen))
+}
+
+/// A chosen entry as one hop of ssh's `-J`: `[user@]host`, an IPv6
+/// literal in brackets so its colons are not read as a port.
+fn jump_hop(e: &HostEntry) -> String {
+    let host = match e.host.contains(':') {
+        true => format!("[{}]", e.host),
+        false => e.host.clone(),
+    };
+    match &e.user {
+        Some(u) => format!("{u}@{host}"),
+        None => host,
+    }
 }
 
 /// `user@host` as its login name and host, split at the last `@` as ssh
@@ -140,6 +192,9 @@ struct How {
     memory: Option<Remembered>,
     /// The command line's knock, over every entry's (KNOCK_DESIGN §6.2).
     knock: Option<Option<Knock>>,
+    /// `tunnel_via` is set (acs-s9hl): the hosts are reached through it,
+    /// so none is checked from here and the first in rank is taken.
+    via: bool,
 }
 
 /// Where the choice is remembered, and under which alias name — the alias
@@ -228,6 +283,7 @@ fn pick(
         locality,
         memory,
         knock,
+        via,
     } = how;
     let entries: Vec<HostEntry> = alias
         .entries
@@ -245,9 +301,16 @@ fn pick(
             // The entry's knock whole, else the alias's; `none` on the
             // entry stays, and drops the alias's (KNOCK_DESIGN §6.1).
             knock: e.knock.clone().or_else(|| alias.knock.clone()),
+            // Behind a jump a ping from here says nothing about the host.
+            reachability_check: e.reachability_check && !via,
             ..e.clone()
         })
         .collect();
+    // Why an unchecked entry is taken unchecked, for the `-v` lines.
+    let off = match via {
+        true => "reached through tunnel_via, so not checked from here",
+        false => "reachability_check is off",
+    };
     // What each entry knocks before its TCP probe: the command line's,
     // else its own (KNOCK_DESIGN §6.1).
     let knocks: Vec<Option<Knock>> = entries
@@ -396,6 +459,7 @@ fn pick(
         deadline,
         timeout,
         unanswered,
+        off,
     };
     let (chosen, tried) = walk.run(name, &order, &mut answered, log);
     // Nothing answered: every entry was tried and has its line already, and
@@ -462,6 +526,8 @@ struct Walk<'a> {
     timeout: Duration,
     /// What a host that gave no answer by the deadline did not answer.
     unanswered: &'static str,
+    /// Why an unchecked entry is not checked.
+    off: &'static str,
 }
 
 impl Walk<'_> {
@@ -489,7 +555,7 @@ impl Walk<'_> {
                 why.push("preferred".into());
             }
             if !e.reachability_check {
-                why.insert(0, "reachability_check is off".into());
+                why.insert(0, self.off.into());
                 why.push(e.origin.to_string());
                 log(format!("{name}: using {dest} ({})", why.join(", ")));
                 return (Some(k), tried);
@@ -548,6 +614,7 @@ impl Confirm {
             deadline: self.deadline,
             timeout: Duration::ZERO,
             unanswered: "",
+            off: "",
         };
         if let (Some(k), _) = walk.run("", &order, &mut self.answered, &mut |_| {}) {
             let _ = self.memory.record(&self.entries, &ranked, k);
@@ -2358,5 +2425,108 @@ aliases:
             ]
         );
         assert!(fake.pinged().is_empty(), "{:?}", fake.pinged());
+    }
+
+    /// acs-s9hl: the alias of the bead, with goratschin's internal name
+    /// and its LAN name, and a chain behind fellmer.
+    const TUNNEL: &str = "\
+aliases:
+  fellmer:
+    tunnel_via: goratschin
+    hosts:
+      - host: fellmer.local
+      - host: fellmer.backup
+  goratschin:
+    user: gate
+    hosts:
+      - host: goratschin.internal
+      - host: goratschin.lan
+  deep:
+    tunnel_via: fellmer
+    user: root
+    hosts:
+      - host: deep.local
+";
+
+    fn tunnel(name: &str, fake: &Arc<Fake>) -> (Result<HostEntry, String>, Vec<String>) {
+        let c = config(TUNNEL);
+        let mut log = Vec::new();
+        let r = resolve(name, &c, fake.reachable(), &no_network, &mut |m| {
+            log.push(m)
+        });
+        (r.map(|e| e.unwrap()), log)
+    }
+
+    /// The jump alias is resolved as usual, its hosts pinged; the
+    /// tunnelled alias's own hosts are not pinged at all, and its first is
+    /// taken with the chosen jump host as its `-J`.
+    #[test]
+    fn tunnel_via_dials_the_first_host_through_the_jump_alias_choice() {
+        let fake = Fake::up(&["goratschin.lan"]);
+        let (r, log) = tunnel("fellmer", &fake);
+        let e = r.unwrap();
+        assert_eq!(e.destination(), "fellmer.local");
+        assert_eq!(e.jump.as_deref(), Some("gate@goratschin.lan"));
+        assert_eq!(fake.pinged(), ["goratschin.internal", "goratschin.lan"]);
+        assert!(
+            log.iter().any(|l| l.starts_with(
+                "fellmer: tunnelling through gate@goratschin.lan (tunnel_via goratschin, "
+            )),
+            "{log:?}"
+        );
+        assert!(
+            log.iter().any(|l| {
+                l.starts_with(
+                "fellmer: using fellmer.local (reached through tunnel_via, so not checked from here"
+            )
+            }),
+            "{log:?}"
+        );
+    }
+
+    /// Every resolve chooses the jump host afresh: once the internal name
+    /// answers (another network), the redial goes through it instead.
+    #[test]
+    fn tunnel_via_chooses_the_jump_host_again_on_every_resolve() {
+        let (r, _) = tunnel("fellmer", &Fake::up(&["goratschin.lan"]));
+        assert_eq!(r.unwrap().jump.as_deref(), Some("gate@goratschin.lan"));
+        let (r, _) = tunnel("fellmer", &Fake::up(&["goratschin.internal"]));
+        assert_eq!(r.unwrap().jump.as_deref(), Some("gate@goratschin.internal"));
+    }
+
+    /// A login name on the command line is for the destination, never for
+    /// the jump host; a chain is every hop in order, as `-J a,b`.
+    #[test]
+    fn tunnel_via_keeps_the_user_on_the_destination_and_chains_hops() {
+        let (r, _) = tunnel("me@fellmer", &Fake::up(&["goratschin.internal"]));
+        let e = r.unwrap();
+        assert_eq!(e.destination(), "me@fellmer.local");
+        assert_eq!(e.jump.as_deref(), Some("gate@goratschin.internal"));
+        let (r, _) = tunnel("deep", &Fake::up(&["goratschin.internal"]));
+        let e = r.unwrap();
+        assert_eq!(e.destination(), "root@deep.local");
+        assert_eq!(
+            e.jump.as_deref(),
+            Some("gate@goratschin.internal,fellmer.local")
+        );
+    }
+
+    /// No jump host answers: the error names the jump alias's hosts, and
+    /// no host is dialled.
+    #[test]
+    fn tunnel_via_fails_when_no_jump_host_answers() {
+        let fake = Fake::up(&[]);
+        let (r, _) = tunnel("fellmer", &fake);
+        let e = r.unwrap_err();
+        assert!(e.contains("no host for 'goratschin' is reachable"), "{e}");
+        assert!(e.contains("goratschin.internal, goratschin.lan"), "{e}");
+    }
+
+    /// An IPv6 literal is bracketed in `-J`, where a bare colon is a port.
+    #[test]
+    fn a_jump_hop_brackets_an_ipv6_literal() {
+        let c = config("aliases:\n  v6:\n    - host: fd00::1\n      user: u\n");
+        let e = &c.alias("v6").unwrap().entries[0];
+        assert_eq!(jump_hop(e), "u@[fd00::1]");
     }
 }

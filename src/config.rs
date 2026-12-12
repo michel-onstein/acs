@@ -88,6 +88,10 @@ pub struct HostEntry {
     /// alias, a value of `None` is `knock: none` and drops the alias's.
     pub knock: Option<Setting<Option<Knock>>>,
     pub origin: Origin,
+    /// The `-J` jump chain this entry is reached through (acs-s9hl): set
+    /// only by [`crate::alias::resolve`] on the entry it chooses for an
+    /// alias with `tunnel_via`, never read from a file.
+    pub jump: Option<String>,
 }
 
 impl HostEntry {
@@ -136,6 +140,9 @@ pub struct Alias {
     /// `None` for no knock, a value of `None` for `knock: none`, which a
     /// local file sets over a global file's knock.
     pub knock: Option<Setting<Option<Knock>>>,
+    /// The alias whose chosen host this alias's hosts are reached through,
+    /// as ssh's `-J` (acs-s9hl, DESIGN §7.3); `None` dials them directly.
+    pub tunnel_via: Option<Setting<String>>,
     /// Where the alias is first defined.
     pub origin: Origin,
 }
@@ -207,6 +214,8 @@ pub enum Kind {
     Path,
     /// A login name, held as a [`Val::Path`]: see [`name_value`].
     Name,
+    /// An alias's name, held as a [`Val::Path`]: see [`validate_alias`].
+    Alias,
 }
 
 /// A setting's value, of whichever [`Kind`].
@@ -390,6 +399,14 @@ pub const SETTINGS: &[Def] = &[
         global: field!(local_forwards),
         alias: field!(local_forwards),
     },
+    // Which alias it names is checked once every file is read
+    // ([`Config::check`]): another file may define it.
+    Def {
+        key: "tunnel_via",
+        kind: Kind::Alias,
+        global: None,
+        alias: field!(tunnel_via),
+    },
 ];
 
 /// The row of setting `key`.
@@ -423,6 +440,9 @@ impl Def {
             Kind::Forwards => forwards_value(n).map(Val::Forwards),
             Kind::Path => path_value(n).map(Val::Path),
             Kind::Name => name_value(n).map(Val::Path),
+            Kind::Alias => string_value(n)
+                .and_then(|a| validate_alias(&a).map(|()| a))
+                .map(Val::Path),
         }
     }
 }
@@ -571,10 +591,40 @@ impl Config {
     /// alias's identity_file over another's hosts, but together they must
     /// name a host.
     pub fn check(&self) -> Result<(), String> {
-        match self.hosts.iter().find(|a| a.entries.is_empty()) {
-            Some(a) => Err(format!("{}: aliases.{}: no hosts listed", a.origin, a.name)),
-            None => Ok(()),
+        if let Some(a) = self.hosts.iter().find(|a| a.entries.is_empty()) {
+            return Err(format!("{}: aliases.{}: no hosts listed", a.origin, a.name));
         }
+        for a in &self.hosts {
+            self.tunnel_chain(&a.name)?;
+        }
+        Ok(())
+    }
+
+    /// The aliases `name`'s hosts are tunnelled through, nearest first
+    /// (acs-s9hl): `tunnel_via`, then that alias's own, and so on. An
+    /// error, naming the setting's line, for a `tunnel_via` that names no
+    /// alias or leads back round to one already in the chain.
+    pub fn tunnel_chain<'a>(&'a self, name: &'a str) -> Result<Vec<&'a str>, String> {
+        let mut chain = vec![name];
+        let mut at = self.alias(name);
+        while let Some(a) = at {
+            let Some(via) = &a.tunnel_via else { break };
+            let seen = chain.contains(&via.value.as_str());
+            chain.push(&via.value);
+            at = self.alias(&via.value);
+            let why = match (seen, at) {
+                (true, _) => format!(
+                    "the aliases tunnel through each other ({})",
+                    chain.join(" -> ")
+                ),
+                (false, None) => format!("no alias '{}' to tunnel through", via.value),
+                (false, Some(_)) => continue,
+            };
+            let origin = via.origin.clone().unwrap_or_default();
+            return Err(format!("{origin}: aliases.{}: tunnel_via: {why}", a.name));
+        }
+        chain.remove(0);
+        Ok(chain)
     }
 
     /// Merge one file's settings over what is there.
@@ -1140,6 +1190,7 @@ fn host_entry(item: &Node, at: &dyn Fn(&Node) -> Origin) -> Result<HostEntry, St
         local_networks: networks,
         knock,
         origin: at(item),
+        jump: None,
     })
 }
 
@@ -1248,6 +1299,44 @@ mod tests {
     fn load(global: &str, local: &str) -> Result<Config, String> {
         let dir = TempDir::new();
         Config::load_files(&files(&dir, global, local))
+    }
+
+    /// acs-s9hl: `tunnel_via` names an alias, possibly one in another
+    /// file, and the chain it starts never comes back round.
+    #[test]
+    fn tunnel_via_names_an_alias_and_never_a_cycle() {
+        let c = load(
+            "aliases:\n  f:\n    tunnel_via: g\n    hosts:\n      - host: f.local\n",
+            "aliases:\n  g:\n    - host: g.lan\n",
+        )
+        .unwrap();
+        let via = c.alias("f").unwrap().tunnel_via.as_ref().unwrap();
+        assert_eq!(via.value, "g");
+        assert_eq!(via.origin.as_ref().unwrap().line, 3);
+        assert_eq!(c.tunnel_chain("f").unwrap(), ["g"]);
+        assert!(c.tunnel_chain("g").unwrap().is_empty());
+        let cases: &[(&str, &str)] = &[
+            (
+                "aliases:\n  f:\n    tunnel_via: nowhere\n    hosts:\n      - host: a\n",
+                ":3: aliases.f: tunnel_via: no alias 'nowhere' to tunnel through",
+            ),
+            (
+                "aliases:\n  f:\n    tunnel_via: f\n    hosts:\n      - host: a\n",
+                ":3: aliases.f: tunnel_via: the aliases tunnel through each other (f -> f)",
+            ),
+            (
+                "aliases:\n  f:\n    tunnel_via: g\n    hosts:\n      - host: a\n  g:\n    tunnel_via: h\n    hosts:\n      - host: b\n  h:\n    tunnel_via: g\n    hosts:\n      - host: c\n",
+                ":11: aliases.h: tunnel_via: the aliases tunnel through each other (f -> g -> h -> g)",
+            ),
+            (
+                "aliases:\n  f:\n    tunnel_via: me@g\n    hosts:\n      - host: a\n",
+                ":3: aliases.f: tunnel_via: bad alias name 'me@g'",
+            ),
+        ];
+        for (yaml, want) in cases {
+            let e = load(yaml, "").unwrap_err();
+            assert!(e.contains(want), "{e}\nwanted {want}");
+        }
     }
 
     fn hosts(c: &Config, alias: &str) -> Vec<String> {
@@ -1573,7 +1662,7 @@ aliases:
             ),
             (
                 "aliases:\n  d:\n    port: 22\n",
-                ":3: aliases.d: unknown key 'port' (an alias takes identity_file, user, redraw_on_reconnect, reachability_timeout, reachability_tcp, persist, reachability_interval, prefer_local_network, local_forwards, knock, hosts; a single host entry needs 'host: <name>')",
+                ":3: aliases.d: unknown key 'port' (an alias takes identity_file, user, redraw_on_reconnect, reachability_timeout, reachability_tcp, persist, reachability_interval, prefer_local_network, local_forwards, tunnel_via, knock, hosts; a single host entry needs 'host: <name>')",
             ),
             (
                 "aliases:\n  d:\n    - host: a\n      identity_file: {k: v}\n",

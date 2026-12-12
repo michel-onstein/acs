@@ -198,6 +198,10 @@ pub struct Transport {
     /// (KNOCK_DESIGN §6): the command line's `--knock` or `ACS_KNOCK`, else
     /// the resolved alias entry's, else its alias's. `None` knocks nothing.
     pub knock: Option<crate::knock::Knock>,
+    /// The jump chain an alias's `tunnel_via` reaches the destination
+    /// through (acs-s9hl), passed as `-J` unless the user's options name a
+    /// proxy of their own: the command line wins, and ssh takes one `-J`.
+    pub jump: Option<String>,
 }
 
 /// The ssh program when the command line names none: `ACS_SSH`, else
@@ -218,7 +222,41 @@ impl Transport {
             mux: None,
             route: None,
             knock: None,
+            jump: None,
         }
+    }
+
+    /// The options every ssh this transport runs is given: the user's,
+    /// then the `-J` of an alias's `tunnel_via` — left out when the user's
+    /// own options name a proxy, since ssh refuses a second `-J`.
+    pub fn opts(&self) -> Vec<OsString> {
+        let mut v = self.user_opts.clone();
+        if let Some(j) = self.jump.as_ref().filter(|_| !self.user_proxy()) {
+            v.push("-J".into());
+            v.push(j.into());
+        }
+        v
+    }
+
+    /// Whether the user's options name a proxy: `-J`, or `-o ProxyJump`
+    /// or `-o ProxyCommand`.
+    pub fn user_proxy(&self) -> bool {
+        self.user_names("-J", &["ProxyJump", "ProxyCommand"])
+    }
+
+    /// Whether the user's options hold `flag`, or an `-o` setting one of
+    /// `keys` (in any case, as ssh reads them).
+    fn user_names(&self, flag: &str, keys: &[&str]) -> bool {
+        self.user_opts.chunks(2).any(|p| match p {
+            [f, _] if f == flag => true,
+            [f, v] if f == "-o" => v.to_str().is_some_and(|o| {
+                o.trim_start()
+                    .split(|c: char| c == '=' || c.is_whitespace())
+                    .next()
+                    .is_some_and(|k| keys.iter().any(|w| k.eq_ignore_ascii_case(w)))
+            }),
+            _ => false,
+        })
     }
 
     /// Where ssh dials the destination, as `ssh -G` says with the user's
@@ -226,7 +264,7 @@ impl Transport {
     /// as much as the user's ssh_config (acs-7sti). `None` where `ssh -G`
     /// fails or takes longer than [`PROXY_CHECK`].
     pub fn route(&self) -> Option<Route> {
-        Route::read(&self.ssh, &self.user_opts, &self.destination, PROXY_CHECK)
+        Route::read(&self.ssh, &self.opts(), &self.destination, PROXY_CHECK)
     }
 
     /// Whether this dial goes through a `ProxyJump` or a `ProxyCommand`,
@@ -254,16 +292,7 @@ impl Transport {
 
     /// Whether the user's options name a key: `-i`, or `-o IdentityFile`.
     pub fn user_identity(&self) -> bool {
-        self.user_opts.chunks(2).any(|p| match p {
-            [flag, _] if flag == "-i" => true,
-            [flag, v] if flag == "-o" => v.to_str().is_some_and(|o| {
-                o.trim_start()
-                    .split(|c: char| c == '=' || c.is_whitespace())
-                    .next()
-                    .is_some_and(|k| k.eq_ignore_ascii_case("IdentityFile"))
-            }),
-            _ => false,
-        })
+        self.user_names("-i", &["IdentityFile"])
     }
 
     /// Program and arguments for a call running `remote` on the host.
@@ -284,7 +313,7 @@ impl Transport {
             v.extend(CONNECT_TIMEOUT_OPTS.iter().map(OsString::from));
         }
         v.extend(self.control_opts(call));
-        v.extend(self.user_opts.iter().cloned());
+        v.extend(self.opts());
         // The user's session, and nothing else, gets the forwards: the side
         // and batch calls are separate ssh processes, and several of them
         // binding one local port is noise at best (DESIGN §7.1).
@@ -371,7 +400,7 @@ impl Transport {
         let path = self.control_path()?;
         let mut v = vec![self.ssh.clone()];
         v.extend(crate::mux::opt("ControlPath", &path));
-        v.extend(self.user_opts.iter().cloned());
+        v.extend(self.opts());
         if let Some(key) = self.effective_identity() {
             v.push("-i".into());
             v.push(key.into());
@@ -769,6 +798,7 @@ mod tests {
             mux: None,
             route: None,
             knock: None,
+            jump: None,
         }
     }
 
@@ -945,6 +975,47 @@ mod tests {
             .contains(&format!("ControlPath={}", path.to_str().unwrap())));
         // Nothing to talk to without a master.
         assert!(t().control_argv("exit").is_none());
+    }
+
+    /// acs-s9hl: an alias's `tunnel_via` dials through `-J`, on every
+    /// kind of call, after the user's options — unless those name a proxy
+    /// of their own, which wins (ssh refuses a second `-J`). The master's
+    /// socket is a different one with the jump than without.
+    #[test]
+    fn a_tunnel_via_jump_is_passed_as_dash_j_unless_the_user_names_a_proxy() {
+        let mut tr = t();
+        tr.jump = Some("gate@goratschin.lan,fellmer.local".into());
+        for call in [Call::Session, Call::Redial, Call::Side, Call::Batch] {
+            let v = strs(tr.argv(call, "R"));
+            let j = v.iter().position(|a| a == "-J").expect("a -J");
+            assert_eq!(v[j + 1], "gate@goratschin.lan,fellmer.local");
+            assert!(j > v.iter().position(|a| a == "2222").unwrap(), "{v:?}");
+        }
+        assert_eq!(tr.opts().len(), tr.user_opts.len() + 2);
+        let direct = Transport {
+            jump: None,
+            ..muxed()
+        };
+        let jumped = Transport {
+            jump: tr.jump.clone(),
+            ..muxed()
+        };
+        assert_ne!(direct.control_path(), jumped.control_path());
+        for opts in [
+            ["-J", "mine"],
+            ["-o", "ProxyJump=mine"],
+            ["-o", "proxycommand nc %h %p"],
+        ] {
+            let mut tr = tr.clone();
+            tr.user_opts = opts.iter().map(OsString::from).collect();
+            assert!(tr.user_proxy());
+            let v = strs(tr.argv(Call::Session, "R"));
+            assert_eq!(
+                v.iter().filter(|a| *a == "-J").count(),
+                opts[0].eq("-J") as usize
+            );
+            assert!(!v.iter().any(|a| a.contains("goratschin")), "{v:?}");
+        }
     }
 
     #[test]

@@ -553,7 +553,7 @@ into it (`host unset` of its last setting turns it back into a list).
 | `reachability_interval` | how often a lost host is pinged while persisting, after the first 30 pings a second apart: `100ms` to `3600s` (default `5s`); an alias's own value wins |
 | `prefer_local_network` | try first an alias's hosts that are on a network this machine is on, IPv4 or IPv6 (default `false`); an alias's own value wins |
 | `local_forwards` | ports every session forwards, as `-L` spells them: a list, or one value with commas (`8080:localhost:80,5432:db:5432`); `none` for no forward (default). An alias's own list replaces the global one, and `-L` on the command line adds to it |
-| `aliases` | each alias name maps to a list of `host` entries, with an optional `user`, `identity_file`, `reachability_check` (default `true`), `prefer`, `persist`, `local_networks` and `knock` — or to a mapping of the alias's own settings (`identity_file`, `user`, `redraw_on_reconnect`, `reachability_timeout`, `reachability_tcp`, `persist`, `reachability_interval`, `prefer_local_network`, `local_forwards`, `knock`) and its `hosts` |
+| `aliases` | each alias name maps to a list of `host` entries, with an optional `user`, `identity_file`, `reachability_check` (default `true`), `prefer`, `persist`, `local_networks` and `knock` — or to a mapping of the alias's own settings (`identity_file`, `user`, `redraw_on_reconnect`, `reachability_timeout`, `reachability_tcp`, `persist`, `reachability_interval`, `prefer_local_network`, `local_forwards`, `knock`, `tunnel_via`) and its `hosts` |
 
 A mistake in a file stops acs with the file and line, for example
 `~/.config/acs/config.yaml:2: install_on_remote: expected true or false`.
@@ -648,6 +648,43 @@ on whichever host is chosen (instead of `michel` on the fallback), and keeps
 `root` on every redial. Any name that is not an alias, with or without a
 `user@`, is used as given. To reach a machine whose name is also an alias,
 use its full name or address (`acs devbox.example.com`).
+
+### Tunnelling through another alias
+
+A machine only reachable from another one — a box on a home LAN behind
+its gateway — takes `tunnel_via`, naming the alias to go through:
+
+```yaml
+aliases:
+  fellmer:
+    tunnel_via: goratschin
+    hosts:
+      - host: fellmer.local
+  goratschin:
+    hosts:
+      - host: goratschin.internal.example.com
+      - host: goratschin.lan.example.com
+        local_networks: 192.168.1.0/24
+```
+
+`acs fellmer` first resolves `goratschin` exactly as `acs goratschin`
+would — pings, `prefer`, `local_networks` and all — and then dials
+`fellmer.local` through the host it chose, as `ssh -J`. fellmer's own
+hosts are not pinged: from here a ping says nothing about a host behind
+the jump, so the first in rank (`prefer` and `local_networks` still rank
+them) is used. Both are chosen again on every reconnect, so a redial after
+a network change goes through whichever jump host answers now. The alias
+gone through may have a `tunnel_via` of its own, which makes a chain
+(`-J a,b`); one that names no alias, or leads back round to itself, is a
+configuration error naming the file and line.
+
+The jump host's login name comes from its entry or alias; `acs
+root@fellmer` logs in as `root` on fellmer only. The jump host's
+`identity_file`, port and other options come from `~/.ssh/config`, since
+`-J` passes none of them. A `-J`, `-o ProxyJump` or `-o ProxyCommand` on
+the command line replaces the alias's jump. A knock is not sent through
+the jump: a tunnelled alias's knock needs `/host=` to name what to knock.
+`-v` names the jump host chosen and the `-J` passed.
 
 ### Port knocking
 
