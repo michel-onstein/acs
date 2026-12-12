@@ -68,8 +68,9 @@ fn path_names_both_files() {
     assert_eq!(
         out,
         format!(
-            "global: {} (not found)\nlocal:  ~/.config/acs/config.yaml (not found)\n",
-            h.global().display()
+            "global: {} (not found)\n        {} (not found)\nlocal:  ~/.config/acs/config.yaml (not found)\n        ~/.config/acs/config.local.yaml (not found)\n",
+            h.global().display(),
+            h.global().with_file_name("config.local.yaml").display()
         )
     );
 }
@@ -522,6 +523,66 @@ fn global_edits_and_merged_views() {
     assert_eq!(h.ok(&["config", "get", "install_on_remote"]), "true\n");
 }
 
+/// acs-o3v6: `--local-file` edits the config.local.yaml beside the file,
+/// which is read right after it: its values win, its hosts follow, and
+/// `show` and the hints name it.
+#[test]
+fn local_file_edits_the_overlay_read_after_config_yaml() {
+    let h = Home::new();
+    let overlay = h.local().with_file_name("config.local.yaml");
+    h.ok(&["config", "set", "install_on_remote", "false"]);
+    h.ok(&["config", "host", "add", "devbox", "a.lan"]);
+    assert_eq!(
+        h.ok(&["config", "--local-file", "set", "install_on_remote", "true"]),
+        "set install_on_remote to true in ~/.config/acs/config.local.yaml\n"
+    );
+    h.ok(&["config", "--local-file", "host", "add", "devbox", "b.lan"]);
+    assert_eq!(
+        std::fs::read_to_string(&overlay).unwrap(),
+        "install_on_remote: true\naliases:\n  devbox:\n    - host: b.lan\n"
+    );
+    assert_eq!(h.ok(&["config", "get", "install_on_remote"]), "true\n");
+
+    let show = h.ok(&["config", "show"]);
+    let l = "~/.config/acs/config.yaml";
+    let o = "~/.config/acs/config.local.yaml";
+    assert!(
+        show.contains(&format!("install_on_remote: true # {o}:1\n")),
+        "{show}"
+    );
+    assert!(
+        show.contains(&format!(
+            "  devbox:\n    - host: a.lan # {l}:4\n    - host: b.lan # {o}:4\n"
+        )),
+        "{show}"
+    );
+    assert!(show.contains(&format!("#   {o}\n")), "{show}");
+
+    // The global file's overlay, and a hint that points at an overlay.
+    h.ok(&[
+        "config",
+        "--global",
+        "--local-file",
+        "set",
+        "update_check",
+        "false",
+    ]);
+    assert!(h.global().with_file_name("config.local.yaml").exists());
+    assert_eq!(h.ok(&["config", "get", "update_check"]), "false\n");
+    h.fails(
+        &["config", "unset", "update_check"],
+        2,
+        "(use --global --local-file)",
+    );
+    h.ok(&["config", "--local-file", "unset", "install_on_remote"]);
+    assert_eq!(h.ok(&["config", "get", "install_on_remote"]), "false\n");
+    h.fails(
+        &["config", "--global", "unset", "install_on_remote"],
+        2,
+        &format!("it is set in {l}:1 (use neither --global nor --local-file)"),
+    );
+}
+
 #[test]
 fn identity_files_for_a_host_and_for_an_alias() {
     // acs-mbd: the global file lists the hosts, the local one picks the key.
@@ -608,7 +669,7 @@ fn identity_files_for_a_host_and_for_an_alias() {
     h.fails(
         &["config", "--global", "host", "unset", "devbox", "identity_file"],
         2,
-        "identity_file of devbox is not set in this file; it is set in ~/.config/acs/config.yaml:3 (use no --global)",
+        "identity_file of devbox is not set in this file; it is set in ~/.config/acs/config.yaml:3 (use neither --global nor --local-file)",
     );
     h.ok(&["config", "host", "unset", "devbox", "identity_file"]);
     assert_eq!(std::fs::read_to_string(h.local()).unwrap(), "");
@@ -839,6 +900,8 @@ fn every_setting_in_the_table_round_trips() {
     use acs::config::{Kind, SETTINGS};
     let h = Home::new();
     h.ok(&["config", "host", "add", "d", "d.lan"]);
+    // An alias for `tunnel_via` to name: d through itself is a cycle.
+    h.ok(&["config", "host", "add", "e", "e.lan"]);
     let pristine = std::fs::read_to_string(h.local()).unwrap();
     for d in SETTINGS {
         let value = |current: &str| match d.kind {
@@ -849,6 +912,7 @@ fn every_setting_in_the_table_round_trips() {
             Kind::Forwards => "8080:localhost:80",
             Kind::Path => "~/.ssh/k",
             Kind::Name => "svc",
+            Kind::Alias => "e",
         };
         if d.global.is_some() {
             let before = h.ok(&["config", "get", d.key]);
@@ -966,4 +1030,26 @@ fn output_to_a_closed_pipe_is_not_a_panic() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "{err}");
     assert!(!err.contains("panicked"), "{err}");
+}
+
+/// acs-s9hl: `host set <alias> tunnel_via` is checked against the whole
+/// configuration before it is saved: an alias that is not there, or a
+/// chain that comes back round, is refused and the file left as it was.
+#[test]
+fn tunnel_via_naming_no_alias_or_making_a_cycle_is_not_saved() {
+    let h = Home::new();
+    std::fs::create_dir_all(h.local().parent().unwrap()).unwrap();
+    let good = "aliases:\n  g:\n    - host: g.lan\n  f:\n    tunnel_via: g\n    hosts:\n      - host: f.local\n";
+    std::fs::write(h.local(), good).unwrap();
+    h.fails(
+        &["config", "host", "set", "f", "tunnel_via", "nope"],
+        2,
+        "aliases.f: tunnel_via: no alias 'nope' to tunnel through once this edit is made (not saved)",
+    );
+    h.fails(
+        &["config", "host", "set", "g", "tunnel_via", "f"],
+        2,
+        "the aliases tunnel through each other (g -> f -> g) once this edit is made (not saved)",
+    );
+    assert_eq!(std::fs::read_to_string(h.local()).unwrap(), good);
 }

@@ -332,6 +332,83 @@ fn a_redial_of_user_at_alias_keeps_the_user() {
     c.wait_for("acs you@devbox r", T);
 }
 
+// ---- tunnel_via (acs-s9hl) ---------------------------------------------------
+
+/// fellmer is reached through whichever of gate's hosts answers.
+const TUNNELLED: &str = "\
+aliases:
+  fellmer:
+    tunnel_via: gate
+    hosts:
+      - host: fellmer.local
+  gate:
+    hosts:
+      - host: gate.lan
+      - host: gate.wan
+";
+
+/// The jump host is chosen by ping, fellmer.local is not pinged at all,
+/// and ssh is given `-J` with the chosen jump host — chosen again on a
+/// redial, so a network change moves the session to the other jump host.
+#[test]
+fn tunnel_via_dials_through_the_jump_host_and_rechooses_it_on_a_redial() {
+    let remote = Remote::installed();
+    let ssh = Ssh::new(&[("fellmer.local", &remote)]);
+    let net = Net::new(&["gate.lan"]);
+    let mut env = net.env(TUNNELLED);
+    for (k, v) in FAST {
+        env.push((k.to_string(), v.to_string()));
+    }
+    let ssh_path = ssh.path();
+    let args = [
+        "--ssh",
+        ssh_path.to_str().unwrap(),
+        "-v",
+        "fellmer",
+        "t",
+        "--",
+        &sh_c("echo up; sleep 30"),
+    ];
+    let mut c = Client::spawn(&exe(), &args, &refs(&env));
+    c.wait_for("fellmer: tunnelling through gate.lan (tunnel_via gate, ", T);
+    c.wait_for(
+        "fellmer: using fellmer.local (reached through tunnel_via, so not checked from here",
+        T,
+    );
+    c.wait_for("fellmer: ssh -J gate.lan", T);
+    wait_up(&mut c, "t");
+    net.set_up(&["gate.wan"]);
+    let dialled = remote.connections();
+    remote.cut_link();
+    c.wait_for(
+        "fellmer: now using fellmer.local through gate.wan (was fellmer.local through gate.lan)",
+        T,
+    );
+    remote.wait_more_connections(dialled, 1, T);
+    c.wait_for("^L", T);
+    c.send(&command(b'x'));
+    c.wait(T);
+    let jumps: Vec<(String, Vec<String>)> = ssh
+        .calls()
+        .iter()
+        .map(|l| SshCall::of(l))
+        .filter(|call| !call.opts.contains("-G"))
+        .map(|call| {
+            let j = call
+                .opt_values("-J")
+                .into_iter()
+                .map(String::from)
+                .collect();
+            (call.dest.to_string(), j)
+        })
+        .collect();
+    assert!(!jumps.is_empty());
+    assert!(jumps.iter().all(|(d, _)| d == "fellmer.local"), "{jumps:?}");
+    assert_eq!(jumps[0].1, ["gate.lan"], "{jumps:?}");
+    assert_eq!(jumps.last().unwrap().1, ["gate.wan"], "{jumps:?}");
+    assert!(!net.pinged().iter().any(|h| h.starts_with("fellmer")));
+}
+
 // ---- identity files (acs-mbd) ----------------------------------------------
 
 /// devbox's first host has its own key; the second takes the alias's.

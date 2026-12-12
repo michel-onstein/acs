@@ -9,7 +9,8 @@
 # first-contact install with both copy names after it and `acs _cp`
 # touching its version directory, an `-r -p` tree up and back compared with
 # `diff -r`, a 200 MB copy (ACS_E2E_CP_MB) resumed from its part after
-# `sshd-session` is killed mid-file, and a copy riding a session's master.
+# `sshd-session` is killed mid-file, a copy riding a session's master, and
+# an alias's tunnel_via dialling through the container as its own jump host.
 #
 #   scripts/e2e_ssh.sh [--no-build [--allow-stale-dist]]
 #

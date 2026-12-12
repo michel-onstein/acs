@@ -2081,12 +2081,16 @@ call, and the one whose value it checks before running any:
 ### 7.2 Configuration file
 
 The client reads YAML settings from two files, following the XDG Base
-Directory spec; either may be missing:
+Directory spec, each followed by its **overlay** — the `config.local.yaml`
+beside it — for settings that belong to one machine rather than a
+`config.yaml` that is shared or synced between machines (acs-o3v6). Any of
+the four may be missing; they are read in this order:
 
 1. **global** `/etc/acs/config.yaml` (`ACS_GLOBAL_CONFIG` names another file,
-   for packagers and tests), then
+   for packagers and tests), then `/etc/acs/config.local.yaml` (for an
+   `ACS_GLOBAL_CONFIG` of another name, `<stem>.local.<ext>` beside it), then
 2. **local** `$XDG_CONFIG_HOME/acs/config.yaml`, by default
-   `~/.config/acs/config.yaml`.
+   `~/.config/acs/config.yaml`, then the `config.local.yaml` beside it.
 
 ```yaml
 install_on_remote: true        # install acs on a host that lacks it (§8)
@@ -2132,10 +2136,11 @@ aliases:                       # acs devbox tries its hosts in order
         knock: none            # this one has no knockd
 ```
 
-- **Merging**: a setting in the local file replaces the global one — an
-  alias's own settings too; mappings (`aliases`) merge key by key; lists
-  (an alias's hosts) concatenate, global entries first. An empty value (`key:`)
-  sets nothing.
+- **Merging**, file by file in that order: a setting in a later file
+  replaces an earlier one — an alias's own settings too, so the local file
+  overrides the global one and an overlay its `config.yaml`; mappings
+  (`aliases`) merge key by key; lists (an alias's hosts) concatenate,
+  earlier entries first. An empty value (`key:`) sets nothing.
 - **Errors are not defaults**: a malformed file, an unknown key or a value of
   the wrong type stops the client with the file and line
   (`~/.config/acs/config.yaml:3: install_on_remote: expected true or false`).
@@ -2157,7 +2162,7 @@ aliases:                       # acs devbox tries its hosts in order
   a mapping with `host`), or a mapping of its settings — `identity_file`,
   `user`, `redraw_on_reconnect`, `reachability_timeout`, `reachability_tcp`,
   `persist`, `reachability_interval`, `prefer_local_network`,
-  `local_forwards` and `knock` —
+  `local_forwards`, `knock` and `tunnel_via` —
   and its `hosts`, that list. The list form
   stays the usual one; the mapping is only needed for a setting shared by
   the entries. A file may give the mapping without
@@ -2194,6 +2199,12 @@ aliases:                       # acs devbox tries its hosts in order
   both. Checked when the file is read, and knocked before every dial that
   opens a connection (KNOCK_DESIGN §3.1); checked against a real knockd in
   `tests/knockd.rs` (VERIFICATION).
+- **`tunnel_via`** (§7.3, acs-s9hl) is an alias's setting only: the name
+  of another alias, checked once every file is read (`Config::check`, so
+  the alias may come from another file). One that names no alias, or a
+  chain that comes back round to an alias already in it (itself
+  included), is an error naming the setting's file and line and the
+  cycle (`f -> g -> h -> g`).
 - Only the local client reads the files; `_proxy`, `_master` and `_install`
   never do.
 
@@ -2572,6 +2583,46 @@ acs: detached sessions on every host
   with nothing detached (plain `acs <host>` then creates a session
   instead); into a pipe it is that host's table.
 
+**Tunnelling through another alias** (`tunnel_via: <alias>`, acs-s9hl).
+An alias whose hosts are only reachable from another machine names the
+alias of that machine; `acs <alias>` then dials its host through the jump
+host, as `ssh -J`:
+
+- **The jump host is resolved first**, by the same `alias::resolve` as
+  `acs <via>` — pings, `prefer`, `local_networks`, `reachability_tcp`, the
+  remembered entry — with its own login name and key, never the command
+  line's `user@`, which is the destination's. Its chosen entry becomes the
+  `-J` hop `[user@]host` (an IPv6 literal in brackets). No jump host
+  answering is the usual "no host for '<via>' is reachable", and nothing
+  is dialled.
+- **The tunnelled alias's own hosts are not pinged**: a ping from here
+  says nothing about a host behind the jump (and ProxyJump hosts were
+  already pinged rather than port-probed, above). Every entry is taken as
+  unchecked, so the first in rank is used — `prefer` and a caller-side
+  `local_networks` still rank them; `prefer_local_network`'s host lookup
+  is skipped (the name is the jump host's to resolve), and nothing is
+  remembered, there being no wait to save. `-v` says `using <host>
+  (reached through tunnel_via, so not checked from here)`, after `tunnelling
+  through <hop> (tunnel_via <via>, <file>:<line>)` and, from the client,
+  `ssh -J <chain>`.
+- **Chains**: the alias gone through may have a `tunnel_via` of its own;
+  each level is resolved the same way and the hops join in order,
+  `-J a,b`. A cycle is refused when the file is read (§7.2) and again
+  before resolving, for a configuration built another way.
+- **Every dial** — session, redial, side and batch calls, `ssh -G` for the
+  route, `ssh -O`, `acs cp` and its relay, the remote install — gets the
+  `-J` from `Transport::opts`, and acs's own master is keyed on it
+  (`mux::socket_name`), so a different jump host is a different master. A
+  redial resolves both aliases again, so a network change moves the jump
+  too (`now using <host> through <chain> (was <host> through <chain>)`).
+- **The command line wins**: a `-J`, `-o ProxyJump` or `-o ProxyCommand`
+  given to acs replaces the alias's jump (ssh refuses a second `-J`).
+- **What `-J` cannot carry**: the jump host's `identity_file`, port and
+  other options are not passed — ssh reads them from `~/.ssh/config` for
+  the jump host. A knock is refused through the jump unless `knock.host`
+  names what to knock (KNOCK_DESIGN §5), since `ssh -G` reports the route
+  as proxied.
+
 ### 7.4 `acs config`
 
 `acs config …` reads and edits the files of §7.2, so nobody has to remember
@@ -2584,15 +2635,19 @@ their YAML shape:
 | `host list` | every alias and its hosts, in the order they are tried, with the user and key each is reached with (its own or the alias's) and where each is defined |
 | `host add <alias> <host> [--user U] [--identity-file K] [--no-reachability-check] [--prefer] [--persist] [--local-networks N,N] [--knock SPEC]` | append an entry, so repeated adds give an alias its fallback hosts in order. `--local-networks` is checked as the file form is (§7.3) and written back masked; `--knock` takes the spec of KNOCK_DESIGN §6.2 and is written as the scalar form when the timing is the default |
 | `host remove <alias> [<host>]` | remove one host (the alias goes with its last one, settings and all), or the alias |
-| `host set <alias> <setting> <value>` / `host unset <alias> <setting>` | one of the alias's own settings (§7.2, §7.3): `identity_file <K>`, `user <login>`, `redraw_on_reconnect true\|false`, `reachability_timeout <duration>`, `reachability_tcp true\|false`, `persist true\|false`, `reachability_interval <duration>`, `prefer_local_network true\|false`, `local_forwards <spec>,<spec>\|none`, `knock <spec>\|none` (checked); `set` rewrites a list-form alias as the mapping of its settings and `hosts`, `unset` of its last setting turns it back into a list |
-| `path` | the two files and whether they exist |
+| `host set <alias> <setting> <value>` / `host unset <alias> <setting>` | one of the alias's own settings (§7.2, §7.3): `identity_file <K>`, `user <login>`, `redraw_on_reconnect true\|false`, `reachability_timeout <duration>`, `reachability_tcp true\|false`, `persist true\|false`, `reachability_interval <duration>`, `prefer_local_network true\|false`, `local_forwards <spec>,<spec>\|none`, `knock <spec>\|none`, `tunnel_via <alias>` (checked); `set` rewrites a list-form alias as the mapping of its settings and `hosts`, `unset` of its last setting turns it back into a list |
+| `path` | the four files, in the order they are read, and whether they exist |
 
 - A setting that is a **list** — `local_forwards` (§7.1) — is given to `set`
   as one value with commas between its items, since an argument is one
   value; it is written back as a one-line YAML list, read back by `get` in
   the comma form again, and `none` is the empty list at both ends.
 - Edits go to the local file; `--global` edits the global one (and needs
-  write access to it — the error says to use sudo).
+  write access to it — the error says to use sudo); `--local-file` edits the
+  overlay beside whichever of the two is picked instead, so
+  `--global --local-file` edits `/etc/acs/config.local.yaml`. `config.yaml`
+  stays the default target: it is the file people share, the overlay the
+  exception they reach for.
 - An edit changes the YAML tree (`yaml.rs`), not the text, so comments,
   blank lines and the order of everything else survive; indentation is
   written as two spaces. The result is parsed and validated again before it
@@ -2604,11 +2659,14 @@ their YAML shape:
   from the read to the rename, so two edits at once both land rather than
   the second dropping the first (acs-f6nd); the lock is a separate file
   because the rename puts a new inode in the configuration's place.
-  It is also checked merged with the other file, so the hosts under an
+  It is also checked merged with the other files, so the hosts under an
   alias's key in one file cannot be removed from the other; `host set` on an
   alias that has no host yet says to add one first.
-- Removing something that lives in the other file fails with a pointer to it
-  (`it is set in /etc/acs/config.yaml:1 (use --global)`).
+- Removing something that lives in another file fails with a pointer to
+  the last file that sets it, and the flags that pick that file
+  (`it is set in /etc/acs/config.yaml:1 (use --global)`,
+  `… (use --global --local-file)`,
+  `… (use neither --global nor --local-file)`).
 - `config` is a reserved **first** argument (as are `upgrade`, §7.5,
   `list`, §7, and `cp`, for copying files: local copies, uploads,
   downloads with resume, copies between two hosts relayed through the

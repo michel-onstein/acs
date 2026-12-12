@@ -1406,3 +1406,60 @@ fn e2e_23_a_piped_command_resumes_after_a_killed_connection() {
     assert_eq!(err.matches("last-err\n").count(), 1, "{err}");
     eprintln!("VERIFIED a piped command resumed after a killed connection, byte for byte");
 }
+
+/// acs-s9hl: an alias with `tunnel_via` dials through the jump alias's
+/// host as `ssh -J`, over real ssh. The jump host is the container on its
+/// published port; behind it, the destination is the container's own sshd
+/// on port 22, which only the container itself can reach as 127.0.0.1 — so
+/// a login sshd logs as from 127.0.0.1 came through the jump (a direct one
+/// comes from Docker's gateway). The ssh_config file names both, since `-J` passes no key or port
+/// of its own; ssh hands `-F` on to the jump's ssh.
+#[test]
+#[ignore = "needs the container host: run by scripts/e2e_ssh.sh"]
+fn e2e_24_tunnel_via_dials_through_the_jump_alias() {
+    let h = host();
+    let cfg = acs::testutil::TempDir::new();
+    let ssh_config = cfg.path().join("ssh_config");
+    std::fs::write(
+        &ssh_config,
+        format!(
+            "Host jumpbox\n  HostName 127.0.0.1\n  Port {port}\n\
+             Host inner\n  HostName 127.0.0.1\n  Port 22\n\
+             Host *\n  User dev\n  IdentityFile {key}\n  IdentitiesOnly yes\n\
+             \x20 StrictHostKeyChecking no\n  UserKnownHostsFile /dev/null\n  LogLevel ERROR\n",
+            port = h.port,
+            key = h.key
+        ),
+    )
+    .unwrap();
+    let env = config_env(
+        cfg.path(),
+        "aliases:\n  inner:\n    tunnel_via: gate\n    hosts:\n      - host: inner\n  gate:\n    - host: jumpbox\n      reachability_check: false\n",
+    );
+    let ssh_config = ssh_config.display().to_string();
+    let cmd = sh_c("echo tunnelled-up; sleep 60");
+    // Logins sshd accepted from inside the container itself.
+    let inside = || {
+        let out = Command::new("docker")
+            .args(["logs", &h.container])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&[out.stdout, out.stderr].concat())
+            .matches("Accepted publickey for dev from 127.0.0.1 ")
+            .count()
+    };
+    let before = inside();
+    let args = ["-F", &ssh_config, "-v", "inner", "tunnel", "--", &cmd];
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let mut c = Client::spawn(std::path::Path::new(&h.client), &args, &env);
+    c.wait_for("inner: tunnelling through jumpbox (tunnel_via gate, ", T);
+    c.wait_for("inner: ssh -J jumpbox", T);
+    c.wait_for("tunnelled-up", T);
+    c.send(&command(b'x'));
+    c.wait(T);
+    assert!(
+        inside() > before,
+        "no login from 127.0.0.1: not through the jump"
+    );
+    eprintln!("VERIFIED tunnel_via dials through the jump alias over ssh -J");
+}

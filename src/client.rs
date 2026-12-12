@@ -366,6 +366,13 @@ pub fn resolve_alias(conn: &mut Connection, name: &str) -> Result<(), String> {
             .as_ref()
             .map(|s| crate::config::expand_home(&s.value));
         conn.transport.knock = knock_for(conn.knock.as_ref(), &e);
+        // `tunnel_via`'s jump chain, chosen afresh on every resolve, so a
+        // redial goes through whichever jump host answers now (acs-s9hl).
+        conn.transport.jump = e.jump.clone();
+        // The command line's own proxy replaces it, and says so itself.
+        if let (true, Some(j), false) = (verbose, &e.jump, conn.transport.user_proxy()) {
+            note(&format!("{name}: ssh -J {j}"));
+        }
         if let (true, Some(key)) = (verbose, &e.identity_file) {
             let at = key
                 .origin
@@ -3255,6 +3262,7 @@ mod tests {
                 origin: None,
             }),
             origin: Origin::default(),
+            jump: None,
         };
         let k = |s: &str| Knock::parse(s).unwrap();
         let cli = Some(k("9,8"));

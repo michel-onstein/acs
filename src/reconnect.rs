@@ -328,15 +328,19 @@ fn redial_alias(args: &mut crate::cli::ClientArgs, state: &mut State) -> bool {
     let Some(name) = args.conn.alias.clone() else {
         return true;
     };
-    let before = args.conn.transport.destination.clone();
+    // The host and, for `tunnel_via`, the jump chain it is reached through
+    // (acs-s9hl): a new jump host is a change of route worth telling too.
+    let route = |c: &crate::cli::Connection| match &c.transport.jump {
+        Some(j) => format!("{} through {j}", c.transport.destination),
+        None => c.transport.destination.clone(),
+    };
+    let before = route(&args.conn);
     match client::resolve_alias(&mut args.conn, &name) {
         Ok(()) => {
-            if args.conn.transport.destination != before {
+            let now = route(&args.conn);
+            if now != before {
                 clear_status(state);
-                note(&format!(
-                    "{name}: now using {} (was {before})",
-                    args.conn.transport.destination
-                ));
+                note(&format!("{name}: now using {now} (was {before})"));
             }
             true
         }
