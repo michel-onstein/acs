@@ -2081,12 +2081,16 @@ call, and the one whose value it checks before running any:
 ### 7.2 Configuration file
 
 The client reads YAML settings from two files, following the XDG Base
-Directory spec; either may be missing:
+Directory spec, each followed by its **overlay** — the `config.local.yaml`
+beside it — for settings that belong to one machine rather than a
+`config.yaml` that is shared or synced between machines (acs-o3v6). Any of
+the four may be missing; they are read in this order:
 
 1. **global** `/etc/acs/config.yaml` (`ACS_GLOBAL_CONFIG` names another file,
-   for packagers and tests), then
+   for packagers and tests), then `/etc/acs/config.local.yaml` (for an
+   `ACS_GLOBAL_CONFIG` of another name, `<stem>.local.<ext>` beside it), then
 2. **local** `$XDG_CONFIG_HOME/acs/config.yaml`, by default
-   `~/.config/acs/config.yaml`.
+   `~/.config/acs/config.yaml`, then the `config.local.yaml` beside it.
 
 ```yaml
 install_on_remote: true        # install acs on a host that lacks it (§8)
@@ -2132,10 +2136,11 @@ aliases:                       # acs devbox tries its hosts in order
         knock: none            # this one has no knockd
 ```
 
-- **Merging**: a setting in the local file replaces the global one — an
-  alias's own settings too; mappings (`aliases`) merge key by key; lists
-  (an alias's hosts) concatenate, global entries first. An empty value (`key:`)
-  sets nothing.
+- **Merging**, file by file in that order: a setting in a later file
+  replaces an earlier one — an alias's own settings too, so the local file
+  overrides the global one and an overlay its `config.yaml`; mappings
+  (`aliases`) merge key by key; lists (an alias's hosts) concatenate,
+  earlier entries first. An empty value (`key:`) sets nothing.
 - **Errors are not defaults**: a malformed file, an unknown key or a value of
   the wrong type stops the client with the file and line
   (`~/.config/acs/config.yaml:3: install_on_remote: expected true or false`).
@@ -2585,14 +2590,18 @@ their YAML shape:
 | `host add <alias> <host> [--user U] [--identity-file K] [--no-reachability-check] [--prefer] [--persist] [--local-networks N,N] [--knock SPEC]` | append an entry, so repeated adds give an alias its fallback hosts in order. `--local-networks` is checked as the file form is (§7.3) and written back masked; `--knock` takes the spec of KNOCK_DESIGN §6.2 and is written as the scalar form when the timing is the default |
 | `host remove <alias> [<host>]` | remove one host (the alias goes with its last one, settings and all), or the alias |
 | `host set <alias> <setting> <value>` / `host unset <alias> <setting>` | one of the alias's own settings (§7.2, §7.3): `identity_file <K>`, `user <login>`, `redraw_on_reconnect true\|false`, `reachability_timeout <duration>`, `reachability_tcp true\|false`, `persist true\|false`, `reachability_interval <duration>`, `prefer_local_network true\|false`, `local_forwards <spec>,<spec>\|none`, `knock <spec>\|none` (checked); `set` rewrites a list-form alias as the mapping of its settings and `hosts`, `unset` of its last setting turns it back into a list |
-| `path` | the two files and whether they exist |
+| `path` | the four files, in the order they are read, and whether they exist |
 
 - A setting that is a **list** — `local_forwards` (§7.1) — is given to `set`
   as one value with commas between its items, since an argument is one
   value; it is written back as a one-line YAML list, read back by `get` in
   the comma form again, and `none` is the empty list at both ends.
 - Edits go to the local file; `--global` edits the global one (and needs
-  write access to it — the error says to use sudo).
+  write access to it — the error says to use sudo); `--local-file` edits the
+  overlay beside whichever of the two is picked instead, so
+  `--global --local-file` edits `/etc/acs/config.local.yaml`. `config.yaml`
+  stays the default target: it is the file people share, the overlay the
+  exception they reach for.
 - An edit changes the YAML tree (`yaml.rs`), not the text, so comments,
   blank lines and the order of everything else survive; indentation is
   written as two spaces. The result is parsed and validated again before it
@@ -2604,11 +2613,14 @@ their YAML shape:
   from the read to the rename, so two edits at once both land rather than
   the second dropping the first (acs-f6nd); the lock is a separate file
   because the rename puts a new inode in the configuration's place.
-  It is also checked merged with the other file, so the hosts under an
+  It is also checked merged with the other files, so the hosts under an
   alias's key in one file cannot be removed from the other; `host set` on an
   alias that has no host yet says to add one first.
-- Removing something that lives in the other file fails with a pointer to it
-  (`it is set in /etc/acs/config.yaml:1 (use --global)`).
+- Removing something that lives in another file fails with a pointer to
+  the last file that sets it, and the flags that pick that file
+  (`it is set in /etc/acs/config.yaml:1 (use --global)`,
+  `… (use --global --local-file)`,
+  `… (use neither --global nor --local-file)`).
 - `config` is a reserved **first** argument (as are `upgrade`, §7.5,
   `list`, §7, and `cp`, for copying files: local copies, uploads,
   downloads with resume, copies between two hosts relayed through the

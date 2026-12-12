@@ -1,11 +1,14 @@
 //! The client's configuration file (DESIGN §7.2): YAML at
 //! `/etc/acs/config.yaml` (global), then `$XDG_CONFIG_HOME/acs/config.yaml`
-//! (local, default `~/.config/acs/config.yaml`). Either may be missing.
+//! (local, default `~/.config/acs/config.yaml`), each followed by its
+//! `config.local.yaml` sibling, for settings that belong to one machine
+//! rather than a shared or synced `config.yaml` (acs-o3v6). Any may be
+//! missing.
 //!
-//! Merging: a setting in the local file replaces the global one (an alias's
-//! own settings too); mappings (`aliases`) merge key by key; lists (an
-//! alias's hosts) concatenate, global entries first. An empty value (`key:`)
-//! sets nothing.
+//! Merging, file by file in that order: a setting in a later file replaces
+//! an earlier one (an alias's own settings too); mappings (`aliases`) merge
+//! key by key; lists (an alias's hosts) concatenate, earlier entries first.
+//! An empty value (`key:`) sets nothing.
 //!
 //! Only the local client reads it; the remote roles never do.
 
@@ -495,6 +498,32 @@ pub fn local_path() -> PathBuf {
     local_file().unwrap_or_else(|| PathBuf::from("~/.config/acs/config.yaml"))
 }
 
+/// The overlay read right after `file`: `config.yaml` → `config.local.yaml`
+/// in the same directory (`global.yaml` → `global.local.yaml` for an
+/// `ACS_GLOBAL_CONFIG` of another name).
+pub fn overlay(file: &Path) -> PathBuf {
+    let name = match (file.file_stem(), file.extension()) {
+        (Some(stem), Some(ext)) => {
+            format!("{}.local.{}", stem.to_string_lossy(), ext.to_string_lossy())
+        }
+        _ => format!(
+            "{}.local",
+            file.file_name().unwrap_or_default().to_string_lossy()
+        ),
+    };
+    file.with_file_name(name)
+}
+
+/// Every file the client reads, in order: the global file and its overlay,
+/// then the local file and its overlay. With no home there is no local file
+/// to read: just the global pair.
+pub fn files() -> Vec<PathBuf> {
+    std::iter::once(global_path())
+        .chain(local_file())
+        .flat_map(|f| [overlay(&f), f].into_iter().rev())
+        .collect()
+}
+
 /// Read a file into a document; `Ok(None)` if it does not exist.
 pub fn read_doc(path: &Path) -> Result<Option<yaml::Document>, String> {
     let text = match std::fs::read_to_string(path) {
@@ -508,11 +537,10 @@ pub fn read_doc(path: &Path) -> Result<Option<yaml::Document>, String> {
 }
 
 impl Config {
-    /// The global then the local file.
+    /// The global then the local file, each followed by its overlay
+    /// ([`files`]).
     pub fn load() -> Result<Config, String> {
-        // With no home there is no local file to read: just the global one.
-        let files: Vec<PathBuf> = std::iter::once(global_path()).chain(local_file()).collect();
-        Config::load_files(&files)
+        Config::load_files(&files())
     }
 
     /// Read `files` in order; later ones override earlier ones.
@@ -2149,5 +2177,76 @@ aliases:
             assert!(p.is_absolute(), "{}", p.display());
         }
         assert!(global_path().ends_with("config.yaml"));
+    }
+
+    #[test]
+    fn each_file_is_followed_by_its_local_overlay() {
+        assert_eq!(
+            overlay(Path::new("/etc/acs/config.yaml")),
+            PathBuf::from("/etc/acs/config.local.yaml")
+        );
+        assert_eq!(
+            overlay(Path::new("/t/global.yaml")),
+            PathBuf::from("/t/global.local.yaml")
+        );
+        assert_eq!(
+            overlay(Path::new("/t/acsrc")),
+            PathBuf::from("/t/acsrc.local")
+        );
+        // The order the client reads them in.
+        let f = super::files();
+        assert_eq!(f[0], global_path());
+        assert_eq!(f[1], overlay(&global_path()));
+        if let Some(l) = local_file() {
+            assert_eq!(f[2..], [l.clone(), overlay(&l)]);
+        } else {
+            assert_eq!(f.len(), 2);
+        }
+    }
+
+    /// acs-o3v6: config.local.yaml overlays config.yaml by the same rules
+    /// as the local file the global one — present or absent, scalars
+    /// replaced, aliases merged, hosts concatenated.
+    #[test]
+    fn config_local_yaml_overlays_config_yaml() {
+        let dir = TempDir::new();
+        let base = dir.path().join("config.yaml");
+        let local = overlay(&base);
+        let files = [base.clone(), local.clone()];
+        std::fs::write(
+            &base,
+            "install_on_remote: false\nupdate_check: false\naliases:\n  dev:\n    - host: a\n  ops:\n    - host: o\n",
+        )
+        .unwrap();
+
+        // Absent: config.yaml alone.
+        let c = Config::load_files(&files).unwrap();
+        assert!(!c.install_on_remote.value);
+        assert_eq!(c.files, std::slice::from_ref(&base));
+        assert_eq!(hosts(&c, "dev"), ["a/true"]);
+
+        // Present: its scalars win, its hosts follow config.yaml's, and
+        // what it does not name is left as config.yaml has it.
+        std::fs::write(
+            &local,
+            "install_on_remote: true\naliases:\n  dev:\n    - host: b\n  box:\n    - host: x\n",
+        )
+        .unwrap();
+        let c = Config::load_files(&files).unwrap();
+        assert!(c.install_on_remote.value);
+        let o = c.install_on_remote.origin.as_ref().unwrap();
+        assert_eq!((o.file.as_path(), o.line), (local.as_path(), 1));
+        assert!(!c.update_check.value);
+        assert_eq!(c.update_check.origin.as_ref().unwrap().file, base);
+        assert_eq!(hosts(&c, "dev"), ["a/true", "b/true"]);
+        assert_eq!(c.alias("dev").unwrap().entries[1].origin.file, local);
+        assert_eq!(hosts(&c, "ops"), ["o/true"]);
+        assert_eq!(hosts(&c, "box"), ["x/true"]);
+        assert_eq!(c.files, [base, local.clone()]);
+
+        // An error in it names it.
+        std::fs::write(&local, "install_on_remote: maybe\n").unwrap();
+        let e = Config::load_files(&files).unwrap_err();
+        assert!(e.contains("config.local.yaml:1"), "{e}");
     }
 }

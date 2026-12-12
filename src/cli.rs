@@ -68,7 +68,8 @@ in a session: Ctrl-] Ctrl-] then  d  detach (session keeps running)
 environment: ACS_DEFAULT_SESSION ACS_IDENTITY ACS_ESCAPE_KEY ACS_ESCAPE_TIMEOUT_MS
              ACS_COMMAND_BELL ACS_PERSIST ACS_SSH ACS_SOCKET_DIR ACS_KNOCK
 
-configuration: /etc/acs/config.yaml, then ~/.config/acs/config.yaml;
+configuration: /etc/acs/config.yaml, then ~/.config/acs/config.yaml, each
+               followed by the config.local.yaml beside it;
                the <host> of [user@]<host> may be an alias defined there (aliases:)";
 
 /// Whether a command runs on a terminal (DESIGN §7.7), as ssh's `-t`/`-T`.

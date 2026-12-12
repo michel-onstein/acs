@@ -32,7 +32,9 @@ usage: acs config show                 the merged configuration and where each v
                                        remove one of the alias's settings from the file
        acs config path                 the files acs reads
 
-  --global  edit /etc/acs/config.yaml instead of ~/.config/acs/config.yaml
+  --global      edit /etc/acs/config.yaml instead of ~/.config/acs/config.yaml
+  --local-file  edit the config.local.yaml beside it instead: read after
+                config.yaml, for what belongs to this machine alone
 
 settings: install_on_remote, update_check, command_bell, redraw_on_reconnect,
           persist (true|false: keep waiting for a lost host; default false),
@@ -192,9 +194,45 @@ pub enum Cmd {
     Help,
 }
 
-/// Parse `acs config` arguments; `bool` is `--global`.
-pub fn parse(args: &[OsString]) -> Result<(Cmd, bool), String> {
-    let mut global = false;
+/// Which file an edit goes to: `--global` picks the global file over the
+/// local one, `--local-file` the `config.local.yaml` beside it (acs-o3v6).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Which {
+    pub global: bool,
+    pub local_file: bool,
+}
+
+impl Which {
+    /// The file this picks, or a refusal when there is no home for a
+    /// local one.
+    fn file(self) -> Result<PathBuf, Error> {
+        let base = if self.global {
+            config::global_path()
+        } else {
+            local_file()?
+        };
+        Ok(if self.local_file {
+            config::overlay(&base)
+        } else {
+            base
+        })
+    }
+
+    /// The flags that pick `file`, one of `files` (global, its overlay,
+    /// local, its overlay), as a hint names them.
+    fn flags(file: &Path, files: &[PathBuf]) -> &'static str {
+        match files.iter().position(|f| f == file) {
+            Some(0) => "use --global",
+            Some(1) => "use --global --local-file",
+            Some(3) => "use --local-file",
+            _ => "use neither --global nor --local-file",
+        }
+    }
+}
+
+/// Parse `acs config` arguments and the file they pick.
+pub fn parse(args: &[OsString]) -> Result<(Cmd, Which), String> {
+    let mut which = Which::default();
     let mut user = None;
     let mut check = None;
     let mut identity: Option<String> = None;
@@ -206,7 +244,8 @@ pub fn parse(args: &[OsString]) -> Result<(Cmd, bool), String> {
     let mut it = args.iter().map(|a| a.to_string_lossy().into_owned());
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--global" => global = true,
+            "--global" => which.global = true,
+            "--local-file" => which.local_file = true,
             "--user" => user = Some(it.next().ok_or("--user needs a login name")?),
             "--identity-file" => {
                 identity = Some(it.next().ok_or("--identity-file needs a key file")?)
@@ -221,7 +260,7 @@ pub fn parse(args: &[OsString]) -> Result<(Cmd, bool), String> {
             "--knock" => {
                 knock = Some(it.next().ok_or("--knock needs a sequence, or none")?);
             }
-            "-h" | "--help" => return Ok((Cmd::Help, global)),
+            "-h" | "--help" => return Ok((Cmd::Help, which)),
             s if s.starts_with("--knock=") => knock = Some(s["--knock=".len()..].to_string()),
             s if s.starts_with("--user=") => user = Some(s["--user=".len()..].to_string()),
             s if s.starts_with("--identity-file=") => {
@@ -322,22 +361,22 @@ pub fn parse(args: &[OsString]) -> Result<(Cmd, bool), String> {
                 .into(),
         );
     }
-    Ok((cmd, global))
+    Ok((cmd, which))
 }
 
 /// Entry point of `acs config` (arguments after `config`).
 pub fn main(args: &[OsString]) -> ExitCode {
-    let (cmd, global) = match parse(args) {
+    let (cmd, which) = match parse(args) {
         Ok(x) => x,
         Err(e) => {
             eprintln!("acs: {e}");
             return ExitCode::from(2);
         }
     };
-    let target = if global || matches!(cmd, Cmd::Help) {
+    let target = if matches!(cmd, Cmd::Help) {
         Ok(config::global_path())
     } else {
-        local_file()
+        which.file()
     };
     match target.and_then(|t| run(&cmd, &t)) {
         Ok(out) => {
@@ -399,7 +438,16 @@ pub fn run(cmd: &Cmd, target: &Path) -> Result<String, Error> {
     if let Cmd::Help = cmd {
         return Ok(format!("{USAGE}\n"));
     }
-    let files = [config::global_path(), local_file()?];
+    // Every file the client reads, in its order (config::files), the
+    // local pair required here: an edit or a view without it would
+    // silently leave it out.
+    let (global, local) = (config::global_path(), local_file()?);
+    let files = [
+        global.clone(),
+        config::overlay(&global),
+        local.clone(),
+        config::overlay(&local),
+    ];
     match cmd {
         Cmd::Help => unreachable!("answered above"),
         Cmd::Path => Ok(paths(&files)),
@@ -426,7 +474,7 @@ pub fn run(cmd: &Cmd, target: &Path) -> Result<String, Error> {
 
 /// Apply the edit `cmd` to `target`, one of `files`, holding the target's
 /// lock from the read to the rename (acs-f6nd).
-fn edit_file(cmd: &Cmd, target: &Path, files: &[PathBuf; 2]) -> Result<String, Error> {
+fn edit_file(cmd: &Cmd, target: &Path, files: &[PathBuf]) -> Result<String, Error> {
     // Without the lock two edits at once both read the old file and the
     // second rename silently dropped the first edit. A lock on the file
     // itself would be useless: the write renames a new inode into place.
@@ -435,7 +483,7 @@ fn edit_file(cmd: &Cmd, target: &Path, files: &[PathBuf; 2]) -> Result<String, E
     // check that needs it (acs-siqo): a host set used to parse both
     // files to find its alias, the target again to edit it, and the
     // other file again to check the two together.
-    let mut docs = [config::read_doc(&files[0]), config::read_doc(&files[1])];
+    let mut docs: Vec<_> = files.iter().map(|f| config::read_doc(f)).collect();
     // A setting of an alias with no hosts anywhere would leave a
     // configuration the client refuses.
     if let Cmd::HostSet { alias, .. } = cmd {
@@ -447,45 +495,51 @@ fn edit_file(cmd: &Cmd, target: &Path, files: &[PathBuf; 2]) -> Result<String, E
         }
     }
     // Edited where it lies, not moved out.
-    let [first, second] = &mut docs;
-    let (mine, theirs, other) = if target == files[0] {
-        (first, &*second, &files[1])
-    } else {
-        (second, &*first, &files[0])
+    let at = files
+        .iter()
+        .position(|f| f == target)
+        .expect("the target is one of the files");
+    let mut doc = match std::mem::replace(&mut docs[at], Ok(None)) {
+        Ok(d) => d.unwrap_or_else(empty_doc),
+        Err(e) => return Err(e.into()),
     };
-    let doc = match mine {
-        Ok(d) => d.get_or_insert_with(empty_doc),
-        Err(e) => return Err(std::mem::take(e).into()),
-    };
-    // The other file only informs: a broken one is left alone.
-    let theirs = theirs.as_ref().ok().and_then(Option::as_ref);
-    let msg = edit(doc, cmd).map_err(|e| {
-        // Point at the other file when the thing is defined there.
-        match defined_in(other, theirs, cmd) {
+    // The other files only inform: a broken one is left alone.
+    let theirs: Vec<Option<&Document>> = docs
+        .iter()
+        .map(|d| d.as_ref().ok().and_then(Option::as_ref))
+        .collect();
+    let msg = edit(&mut doc, cmd).map_err(|e| {
+        // Point at another file when the thing is defined there: the last
+        // one to define it, whose value is the one in effect.
+        let hint = (0..files.len())
+            .rev()
+            .filter(|&i| i != at)
+            .find_map(|i| defined_in(&files[i], files, theirs[i], cmd));
+        match hint {
             Some(hint) => format!("{e}; {hint}"),
             None => e,
         }
     })?;
-    together(doc, target, files, theirs)?;
-    write(target, doc)?;
+    together(&doc, at, files, &theirs)?;
+    write(target, &doc)?;
     Ok(format!("{msg} in {}\n", pretty(target)))
 }
 
-/// Refuse an edit that leaves `doc`, merged with `theirs` (the other
-/// file), a configuration the client refuses: an alias's identity_file in
-/// one file whose hosts were all in the other. A broken file is left to
-/// `write` (this one) or alone (the other).
+/// Refuse an edit that leaves `doc`, the edited `files[at]`, merged with
+/// `theirs` (every file as read), a configuration the client refuses: an
+/// alias's identity_file in one file whose hosts were all in another. A
+/// broken file is left to `write` (this one) or alone (the others).
 fn together(
     doc: &Document,
-    target: &Path,
-    files: &[PathBuf; 2],
-    theirs: Option<&Document>,
+    at: usize,
+    files: &[PathBuf],
+    theirs: &[Option<&Document>],
 ) -> Result<(), String> {
     let mut c = Config::default();
-    for f in files {
-        if f == target {
+    for (i, f) in files.iter().enumerate() {
+        if i == at {
             let _ = c.apply(f, &doc.root);
-        } else if let Some(other) = theirs {
+        } else if let Some(other) = theirs[i] {
             let _ = c.apply(f, &other.root);
         }
     }
@@ -522,15 +576,25 @@ pub fn pretty(p: &Path) -> String {
     p.display().to_string()
 }
 
-fn paths(files: &[PathBuf; 2]) -> String {
+/// The files acs reads, in its order: each heading names a file, the line
+/// under it the overlay read right after it.
+fn paths(files: &[PathBuf]) -> String {
     let state = |p: &Path| if p.exists() { "" } else { " (not found)" };
-    format!(
-        "global: {}{}\nlocal:  {}{}\n",
-        files[0].display(),
-        state(&files[0]),
-        pretty(&files[1]),
-        state(&files[1])
-    )
+    let mut out = String::new();
+    for (i, f) in files.iter().enumerate() {
+        let head = match i {
+            0 => "global: ",
+            2 => "local:  ",
+            _ => "        ",
+        };
+        let name = if i == 0 || i == 1 {
+            f.display().to_string()
+        } else {
+            pretty(f)
+        };
+        out.push_str(&format!("{head}{name}{}\n", state(f)));
+    }
+    out
 }
 
 // ---- reading ---------------------------------------------------------------
@@ -543,7 +607,7 @@ fn from(origin: &Option<config::Origin>) -> String {
 }
 
 /// The merged configuration as YAML, each value commented with its origin.
-pub fn show(c: &Config, files: &[PathBuf; 2]) -> String {
+pub fn show(c: &Config, files: &[PathBuf]) -> String {
     let mut root = Vec::new();
     for d in config::globals() {
         let (node, origin) = scalar(c, d.key).expect("a top-level setting");
@@ -761,9 +825,14 @@ pub fn host_list(c: &Config) -> String {
     out
 }
 
-/// Where `cmd`'s key or alias is defined in `other`, as a hint for an edit
-/// that found nothing to change in its own file.
-fn defined_in(other: &Path, doc: Option<&Document>, cmd: &Cmd) -> Option<String> {
+/// Where `cmd`'s key or alias is defined in `other`, one of `files`, as a
+/// hint for an edit that found nothing to change in its own file.
+fn defined_in(
+    other: &Path,
+    files: &[PathBuf],
+    doc: Option<&Document>,
+    cmd: &Cmd,
+) -> Option<String> {
     let map = doc?.root.value.map()?;
     let alias = |name: &str| {
         let (hi, ai) = alias_at(map, name)?;
@@ -781,15 +850,11 @@ fn defined_in(other: &Path, doc: Option<&Document>, cmd: &Cmd) -> Option<String>
             .map(|(_, n)| n)?,
         _ => return None,
     };
-    let flag = if other == config::global_path() {
-        "--global"
-    } else {
-        "no --global"
-    };
     Some(format!(
-        "it is set in {}:{} (use {flag})",
+        "it is set in {}:{} ({})",
         pretty(other),
-        node.line
+        node.line,
+        Which::flags(other, files)
     ))
 }
 
@@ -1648,7 +1713,13 @@ aliases:
         );
         assert_eq!(
             parse(&args("--global host list")).unwrap(),
-            (Cmd::HostList, true)
+            (
+                Cmd::HostList,
+                Which {
+                    global: true,
+                    local_file: false
+                }
+            )
         );
         assert_eq!(cmd("--help"), Cmd::Help);
     }
@@ -1692,12 +1763,15 @@ aliases:
                     key: "local_forwards".into(),
                     value: String::new(),
                 },
-                false
+                Which::default()
             )
         );
         assert_eq!(
             parse(&words(&["set", "local_forwards", ""])).unwrap(),
-            (Cmd::Set("local_forwards".into(), String::new()), false)
+            (
+                Cmd::Set("local_forwards".into(), String::new()),
+                Which::default()
+            )
         );
     }
 

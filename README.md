@@ -502,8 +502,10 @@ the session a plain `acs host` creates.
 
 Settings live in YAML files: the global `/etc/acs/config.yaml`, then your
 own `~/.config/acs/config.yaml` (or `$XDG_CONFIG_HOME/acs/config.yaml`).
-Both are optional. A setting in your file replaces the global one; mappings
-merge key by key and lists add up, global entries first.
+Each is followed by a `config.local.yaml` beside it, for what belongs to
+this machine alone when `config.yaml` is shared or synced. All are
+optional. A setting in a later file replaces an earlier one; mappings merge
+key by key and lists add up, earlier entries first.
 
 ```yaml
 # ~/.config/acs/config.yaml
@@ -821,7 +823,8 @@ acs config path                                       # the files acs reads
 ```
 
 These edit `~/.config/acs/config.yaml`; add `--global` for
-`/etc/acs/config.yaml` (with sudo). Comments and the order of the rest of the
+`/etc/acs/config.yaml` (with sudo), and `--local-file` for the
+`config.local.yaml` beside either. Comments and the order of the rest of the
 file are kept. Because `config` is a command, a host named `config` is
 reached as `user@config`.
 
