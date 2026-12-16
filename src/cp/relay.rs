@@ -357,8 +357,14 @@ pub(super) fn copy(
     let mut total = Outcome::default();
     for (src, paths, names) in groups {
         let to = hello(Role::Receive, &dst.path, names, opts);
-        let mut r = open(a, dst, &to, FROM_RECEIVER)?;
+        // The receiver's `HELLO` waits until the sender is up (acs-f927):
+        // its end reads for one with no deadline, and only then starts the
+        // liveness that gave up on a link left unanswered through a slow
+        // dial of the sender — an install on a loaded machine, a password.
+        let mut r = open(a, dst, &[], FROM_RECEIVER)?;
         let mut s = open(a, src, &hello(Role::Send, "", paths, opts), FROM_SENDER)?;
+        r.out.tail().extend_from_slice(&to);
+        r.live = Liveness::new();
         let res = relay.splice(&mut s, &mut r, &dst.path);
         relay.end_line();
         s.link.close();

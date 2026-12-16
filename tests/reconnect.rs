@@ -830,6 +830,10 @@ fn modes_of_a_restarted_session_are_reset() {
     watch.set_networks("10.0.0.5/24\n");
     watch.hint();
     a.wait_for("the session was restarted", T);
+    // The note and the resets with the clear are two writes, so the clear
+    // may not be there yet when the note is: wait for it, rather than read
+    // the output at once (acs-zqbm). The resets share its write.
+    a.wait_for("\x1b[H\x1b[J", T);
     let out = a.text();
     let tail = &out[out.rfind("the session was restarted").unwrap()..];
     let clear = tail.find("\x1b[H\x1b[J").expect("no clear");
