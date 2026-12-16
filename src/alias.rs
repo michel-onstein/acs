@@ -2386,7 +2386,11 @@ aliases:
         let dir = TempDir::new();
         let (open, closed) = ports();
         let ssh = fake_ssh(&dir, open.local_addr().unwrap().port(), closed);
-        let yaml = "reachability_tcp: true\naliases:\n  j: [{host: j}]\n";
+        // The deadline is generous for the reason the ping tests give
+        // (acs-ryz): it covers the fake `ssh -G`'s fork, exec and shell
+        // startup, which on a loaded host outran the default 500ms and
+        // left the host unanswered (acs-22hd).
+        let yaml = "reachability_timeout: 5s\nreachability_tcp: true\naliases:\n  j: [{host: j}]\n";
         let fake = Fake::up(&["j"]);
         let (r, log, _) = probing(yaml, "j", &fake, &ssh, None);
         assert_eq!(r, Ok("j".into()));

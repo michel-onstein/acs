@@ -483,17 +483,24 @@ mod tests {
     /// acs-g1m4: `ssh -O check|exit` against a frozen master used to wait
     /// forever. It now gives up at the deadline, kills the child, and
     /// reports "not joinable" / "not stopped".
+    ///
+    /// acs-mpoc: on a loaded machine the deadline can pass before the fake
+    /// ssh's shell has run at all, so it is killed before it writes its pid
+    /// and there is nothing to check. Such a round proves nothing either
+    /// way; it is run again with a longer deadline until the fake was seen
+    /// frozen, and only then is the kill asserted.
     #[test]
     fn a_frozen_master_does_not_hold_the_control_call() {
         use std::os::unix::fs::PermissionsExt;
         let d = TempDir::new();
         let pidfile = d.path().join("pid");
         let path = d.path().join("ssh");
+        // Written whole by `mv`, so a pidfile that exists is never empty.
         std::fs::write(
             &path,
             format!(
-                "#!/bin/sh\necho $$ > '{}'\nexec sleep 60\n",
-                pidfile.display()
+                "#!/bin/sh\necho $$ > '{p}.tmp' && mv '{p}.tmp' '{p}'\nexec sleep 60\n",
+                p = pidfile.display()
             ),
         )
         .unwrap();
@@ -503,20 +510,25 @@ mod tests {
         configure_at(&mut t, d.path().join("mux"), 300);
         assert!(t.control_path().is_some());
 
-        let t0 = std::time::Instant::now();
-        assert!(!control_within(&t, "check", Duration::from_millis(300)));
-        assert!(t0.elapsed() < Duration::from_secs(10), "{:?}", t0.elapsed());
+        for ms in [300, 1_000, 3_000, 9_000] {
+            let deadline = Duration::from_millis(ms);
+            let t0 = std::time::Instant::now();
+            assert!(!control_within(&t, "check", deadline));
+            let took = t0.elapsed();
+            assert!(took < deadline + Duration::from_secs(10), "{took:?}");
 
-        let pid: i32 = std::fs::read_to_string(&pidfile)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        assert_eq!(
-            unsafe { libc::kill(pid, 0) },
-            -1,
-            "the frozen ssh must be killed"
-        );
+            let Ok(pid) = std::fs::read_to_string(&pidfile) else {
+                continue; // killed before it ever ran: try a longer deadline
+            };
+            let pid: i32 = pid.trim().parse().unwrap();
+            assert_eq!(
+                unsafe { libc::kill(pid, 0) },
+                -1,
+                "the frozen ssh must be killed"
+            );
+            return;
+        }
+        panic!("the fake ssh never started within any deadline");
     }
 
     /// acs-hmv: a batch joins the master that is up, and only that one.
