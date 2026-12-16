@@ -1095,7 +1095,7 @@ fn a_part_with_a_wrong_start_is_written_again() {
 /// The part is the only state there is, so nothing else has to survive.
 #[test]
 fn an_interrupted_copy_is_finished_by_the_next_run() {
-    use std::os::unix::process::ExitStatusExt;
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
     let remote = Remote::installed();
     let cp = Acscp::new();
     let size = 8 << 20;
@@ -1117,12 +1117,19 @@ fn an_interrupted_copy_is_finished_by_the_next_run() {
         &format!("\"$REAL\" \"$1\" | tee '{}'", carried.display()),
     );
     let part = cp.local().join(".out.acscp-part");
-    let mut child = cp
-        .cmd(&transport, &["devbox:big", "out"])
+    let mut first = cp.cmd(&transport, &["devbox:big", "out"]);
+    first
         .env("ACS_DEAD_MS", "600000")
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
+        .stderr(std::process::Stdio::null());
+    // The Ctrl-C below is a terminal's, to a copy that takes it. A test
+    // binary started with `&` from a script inherits SIGINT ignored, as
+    // every background job does, and so would the copy: it ran on until
+    // the dead interval and then finished (acs-pib0).
+    // SAFETY: only sigaction, async-signal-safe, between fork and exec.
+    unsafe {
+        first.pre_exec(|| acs::sys::signals::handle(libc::SIGINT, libc::SIG_DFL, 0));
+    }
+    let mut child = first.spawn().unwrap();
     wait_until(
         T,
         || weighed(&part) >= 1 << 20,
