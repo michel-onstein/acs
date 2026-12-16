@@ -775,6 +775,31 @@ fn a_copy_between_two_fresh_hosts_installs_both() {
     assert_eq!(std::fs::read(two.home().join("a")).unwrap(), b"alpha");
 }
 
+/// A source host slow to come up does not cost the target host its link
+/// (acs-f927). The target is dialled first; its `HELLO` went at once, which
+/// started its end's liveness, and a source slower to come up than
+/// `ACS_DEAD_MS` — an install on a loaded machine, a password — left that
+/// end unanswered until it gave up, and the copy failed with "the link
+/// closed before the copy finished". The `HELLO` now waits for the source.
+#[test]
+fn a_slow_source_host_does_not_cost_the_target_its_link() {
+    let (one, two) = (Remote::installed(), Remote::installed());
+    one.slow_dial(Some("2"));
+    let w = TempDir::new();
+    let ssh = router(
+        w.path(),
+        &[("one", &one.transport()), ("two", &two.transport())],
+    );
+    let cp = Acscp::new();
+    std::fs::write(one.home().join("a"), b"alpha").unwrap();
+    let mut c = cp.via(&ssh, &["one:a", "two:"]);
+    // Inherited by both hosts' ends too, through the fake ssh.
+    c.env("ACS_DEAD_MS", "1000").env("ACS_PING_MS", "200");
+    let (status, err) = run(&mut c);
+    assert_eq!(status, 0, "{err}");
+    assert_eq!(std::fs::read(two.home().join("a")).unwrap(), b"alpha");
+}
+
 /// CVE-2019-6111's lesson, between two hosts: a name from the source host
 /// that could leave the target ends the copy here, before the target host
 /// sees it, and a top-level name not asked for is refused by the target's

@@ -481,7 +481,11 @@ different hosts into one target are the same relay run once per source
 host, in turn.
 
 **As built** (#415, DESIGN §12 decision 15): the receiver on `h2` is
-dialled first, then the sender on `h1`. The relay does more than pass
+dialled first, then the sender on `h1`; the receiver's `HELLO` goes only
+once the sender is up. `acs _cp` reads for its `HELLO` with no deadline
+and starts its liveness after it, so a source slow to come up — an
+install, a password — does not leave the receiver's end unanswered until
+it gives up on the link (acs-f927). The relay does more than pass
 frames: **each frame is decoded on its way through**, so a `..` or `/`
 name from the source ends the copy before the target sees it, and each end
 may send only its own direction's messages after its `WELCOME`. `PING` and
