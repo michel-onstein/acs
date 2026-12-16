@@ -49,6 +49,7 @@ pub mod sys;
 #[doc(hidden)]
 pub mod testutil;
 pub mod timing;
+pub mod title;
 pub mod tty;
 pub mod update_check;
 pub mod upgrade;

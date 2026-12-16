@@ -23,6 +23,7 @@ usage: acs config show                 the merged configuration and where each v
        acs config host add <alias> <host> [--user <login>] [--identity-file <key>]
                            [--no-reachability-check] [--prefer] [--persist]
                            [--local-networks <net>,<net>] [--knock <spec>]
+                           [--title-prefix <text>]
                                        add a host to an alias (after its other hosts)
        acs config host remove <alias> [<host>]
                                        remove one host, or the whole alias
@@ -46,7 +47,10 @@ settings: install_on_remote, update_check, command_bell, redraw_on_reconnect,
           prefer_local_network (true|false: try an alias's hosts on a network
           this machine is on first; default false),
           local_forwards (ports every session forwards, as -L spells them:
-          8080:localhost:80,5432:db:5432 — or none)
+          8080:localhost:80,5432:db:5432 — or none),
+          title_prefix (put before every window title the program sets:
+          '{alias}: ' or '{host}: ', placeholders as the README lists them;
+          default none)
 alias settings: identity_file <key> (the ssh key of its hosts that name none),
                 user <login> (the login name of its hosts that name none),
                 redraw_on_reconnect, persist, prefer_local_network,
@@ -56,11 +60,14 @@ alias settings: identity_file <key> (the ssh key of its hosts that name none),
                 knock (7000,8000:udp,9000, with /delay=100ms /wait=1s /host=<jump>
                 after it for the timing and target; none for no knock),
                 tunnel_via <alias> (reach its hosts through the host that
-                alias chooses, as ssh -J; they are not pinged from here)
+                alias chooses, as ssh -J; they are not pinged from here),
+                title_prefix (over the global setting; none for no prefix)
 host settings: --local-networks lists the networks that make a host the local
                one: it is tried first when this machine is on one of them
                (172.16.0.0/16, fd00::/48; acs config host add)
                --knock <spec> gives a host its own knock (an alias setting too)
+               --title-prefix <text> gives a host its own title prefix (over
+               the alias's; none for no prefix)
 precedence of the ssh key: -i, then the host's identity_file, then the alias's
 precedence of the login name: user@host, then the host's user, then the alias's";
 
@@ -141,6 +148,9 @@ fn typed(key: &str, value: &str) -> Result<Node, String> {
         config::Kind::Alias => config::validate_alias(value)
             .map(|()| config::Val::Path(value.to_string()))
             .map_err(|e| format!("{key}: {e}"))?,
+        config::Kind::Title => config::parse_title_prefix(value)
+            .map(config::Val::Path)
+            .map_err(|e| format!("{key}: {e}"))?,
     };
     Ok(val_node(v))
 }
@@ -182,6 +192,7 @@ pub enum Cmd {
         persist: bool,
         local_networks: Vec<LocalNet>,
         knock: Option<Option<Knock>>,
+        title_prefix: Option<String>,
     },
     HostRemove {
         alias: String,
@@ -245,6 +256,7 @@ pub fn parse(args: &[OsString]) -> Result<(Cmd, Which), String> {
     let mut prefer = false;
     let mut networks: Option<String> = None;
     let mut knock = None;
+    let mut title: Option<String> = None;
     let mut words = Vec::new();
     let mut it = args.iter().map(|a| a.to_string_lossy().into_owned());
     while let Some(a) = it.next() {
@@ -265,7 +277,13 @@ pub fn parse(args: &[OsString]) -> Result<(Cmd, Which), String> {
             "--knock" => {
                 knock = Some(it.next().ok_or("--knock needs a sequence, or none")?);
             }
+            "--title-prefix" => {
+                title = Some(it.next().ok_or("--title-prefix needs a prefix, or none")?);
+            }
             "-h" | "--help" => return Ok((Cmd::Help, which)),
+            s if s.starts_with("--title-prefix=") => {
+                title = Some(s["--title-prefix=".len()..].to_string())
+            }
             s if s.starts_with("--knock=") => knock = Some(s["--knock=".len()..].to_string()),
             s if s.starts_with("--user=") => user = Some(s["--user=".len()..].to_string()),
             s if s.starts_with("--identity-file=") => {
@@ -298,6 +316,10 @@ pub fn parse(args: &[OsString]) -> Result<(Cmd, Which), String> {
         Some(spec) => Some(knock::parse_spec(spec).map_err(|e| format!("--knock: {e}"))?),
         None => None,
     };
+    let title_prefix = match &title {
+        Some(t) => Some(config::parse_title_prefix(t).map_err(|e| format!("--title-prefix: {e}"))?),
+        None => None,
+    };
     let w: Vec<&str> = words.iter().map(String::as_str).collect();
     if let ["host", "set" | "unset", _, key, ..] = w.as_slice() {
         if *key != config::KNOCK && !config::alias_settings().any(|d| d.key == *key) {
@@ -313,7 +335,8 @@ pub fn parse(args: &[OsString]) -> Result<(Cmd, Which), String> {
         || persist
         || prefer
         || networks.is_some()
-        || knock.is_some();
+        || knock.is_some()
+        || title_prefix.is_some();
     let cmd = match w.as_slice() {
         ["show"] => Cmd::Show,
         ["path"] => Cmd::Path,
@@ -332,6 +355,7 @@ pub fn parse(args: &[OsString]) -> Result<(Cmd, Which), String> {
             persist,
             local_networks,
             knock,
+            title_prefix,
         },
         ["host", "remove" | "rm", alias] => Cmd::HostRemove {
             alias: alias.to_string(),
@@ -700,8 +724,8 @@ pub fn show(c: &Config, files: &[PathBuf]) -> String {
 }
 
 /// One host entry as YAML: `host`, then `user`, `identity_file`,
-/// `reachability_check`, `prefer`, `persist` and `local_networks` when they
-/// are not the defaults.
+/// `reachability_check`, `prefer`, `persist`, `local_networks`, `knock` and
+/// `title_prefix` when they are not the defaults.
 fn entry_node(e: &HostEntry) -> Node {
     let mut m = vec![("host".to_string(), Node::string(&e.host))];
     if let Some(u) = &e.user {
@@ -727,6 +751,9 @@ fn entry_node(e: &HostEntry) -> Node {
     }
     if let Some(k) = &e.knock {
         m.push((config::KNOCK.to_string(), knock_node(&k.value)));
+    }
+    if let Some(t) = &e.title_prefix {
+        m.push(("title_prefix".to_string(), Node::string(&t.value)));
     }
     Node::new(Value::Map(m))
 }
@@ -966,6 +993,7 @@ fn edit_with(doc: &mut Document, cmd: &Cmd, orphans: &mut Vec<String>) -> Result
             persist,
             local_networks,
             knock,
+            title_prefix,
         } => {
             config::validate_alias(alias)?;
             let entry = HostEntry {
@@ -983,6 +1011,10 @@ fn edit_with(doc: &mut Document, cmd: &Cmd, orphans: &mut Vec<String>) -> Result
                 }),
                 local_networks: local_networks.clone(),
                 knock: knock.clone().map(|value| config::Setting {
+                    value,
+                    origin: None,
+                }),
+                title_prefix: title_prefix.clone().map(|value| config::Setting {
                     value,
                     origin: None,
                 }),
@@ -1630,7 +1662,8 @@ aliases:
                 prefer: false,
                 persist: false,
                 local_networks: Vec::new(),
-                knock: None
+                knock: None,
+                title_prefix: None
             }
         );
         assert_eq!(
@@ -1644,7 +1677,8 @@ aliases:
                 prefer: false,
                 persist: false,
                 local_networks: Vec::new(),
-                knock: None
+                knock: None,
+                title_prefix: None
             }
         );
         assert_eq!(
@@ -1658,7 +1692,8 @@ aliases:
                 prefer: false,
                 persist: true,
                 local_networks: Vec::new(),
-                knock: None
+                knock: None,
+                title_prefix: None
             }
         );
         // acs-9yv: the networks that make this entry the local one.
@@ -1676,7 +1711,8 @@ aliases:
                     LocalNet::parse("172.16.8.2/16").unwrap(),
                     LocalNet::parse("fd00::/48").unwrap(),
                 ],
-                knock: None
+                knock: None,
+                title_prefix: None
             }
         );
         for (line, want) in [
@@ -1981,6 +2017,80 @@ aliases:
         );
     }
 
+    /// acs-1ncw: `title_prefix` is set, read back with its trailing space,
+    /// checked, set on an alias and on a host as it is added.
+    #[test]
+    fn title_prefix_is_set_checked_and_written_on_every_level() {
+        let mut doc = yaml::parse("").unwrap();
+        let set_cmd = Cmd::Set("title_prefix".into(), "{alias}: ".into());
+        assert_eq!(
+            edit(&mut doc, &set_cmd).unwrap(),
+            "set title_prefix to {alias}: "
+        );
+        let set = yaml::emit(&doc);
+        assert_eq!(set, "title_prefix: \"{alias}: \"\n");
+        let c = {
+            let doc = yaml::parse(&set).unwrap();
+            let mut c = Config::default();
+            c.apply(Path::new("x"), &doc.root).unwrap();
+            c
+        };
+        assert_eq!(c.title_prefix.value, "{alias}: ");
+        assert_eq!(
+            value_text(&scalar(&c, "title_prefix").unwrap().0),
+            "{alias}: "
+        );
+        assert_eq!(
+            value_text(&scalar(&Config::default(), "title_prefix").unwrap().0),
+            "none"
+        );
+        let e = apply("", "set title_prefix {who}").unwrap_err();
+        assert!(
+            e.contains("title_prefix: unknown placeholder '{who}'"),
+            "{e}"
+        );
+        let e = typed("title_prefix", "").unwrap_err();
+        assert!(e.contains("or none for none"), "{e}");
+        assert_eq!(
+            apply(
+                "aliases:\n  d: [{host: a}]\n",
+                "host set d title_prefix none"
+            )
+            .unwrap(),
+            "aliases:\n  d:\n    title_prefix: none\n    hosts: [{host: a}]\n"
+        );
+        assert_eq!(
+            cmd("host add d b --title-prefix [{host}]"),
+            Cmd::HostAdd {
+                alias: "d".into(),
+                host: "b".into(),
+                user: None,
+                check: true,
+                identity_file: None,
+                prefer: false,
+                persist: false,
+                local_networks: Vec::new(),
+                knock: None,
+                title_prefix: Some("[{host}]".into()),
+            }
+        );
+        let added = apply("", "host add d b --title-prefix=[{host}]").unwrap();
+        assert_eq!(
+            added,
+            "aliases:\n  d:\n    - host: b\n      title_prefix: \"[{host}]\"\n"
+        );
+        let doc = yaml::parse(&added).unwrap();
+        let mut c = Config::default();
+        c.apply(Path::new("x"), &doc.root).unwrap();
+        let d = c.alias("d").unwrap();
+        assert_eq!(
+            c.title_prefix_for(Some(d), Some(&d.entries[0])).value,
+            "[{host}]"
+        );
+        let e = parse(&args("host add d b --title-prefix {x}")).unwrap_err();
+        assert!(e.starts_with("--title-prefix: unknown placeholder"), "{e}");
+    }
+
     #[test]
     fn host_set_takes_every_alias_setting_with_its_type() {
         assert_eq!(
@@ -2019,7 +2129,7 @@ aliases:
         );
         let e = parse(&args("host set d command_bell false")).unwrap_err();
         assert!(
-            e.contains("unknown alias setting 'command_bell' (settings: identity_file, user, redraw_on_reconnect, reachability_timeout, reachability_tcp, persist, reachability_interval, prefer_local_network, local_forwards, tunnel_via, knock)"),
+            e.contains("unknown alias setting 'command_bell' (settings: identity_file, user, redraw_on_reconnect, reachability_timeout, reachability_tcp, persist, reachability_interval, prefer_local_network, local_forwards, tunnel_via, title_prefix, knock)"),
             "{e}"
         );
     }
@@ -2435,7 +2545,7 @@ aliases:
         );
         let e = apply("", "set nope 1").unwrap_err();
         assert!(
-            e.contains("(settings: install_on_remote, update_check, command_bell, redraw_on_reconnect, reachability_timeout, reachability_tcp, persist, reachability_interval, prefer_local_network, local_forwards)"),
+            e.contains("(settings: install_on_remote, update_check, command_bell, redraw_on_reconnect, reachability_timeout, reachability_tcp, persist, reachability_interval, prefer_local_network, local_forwards, title_prefix)"),
             "{e}"
         );
     }

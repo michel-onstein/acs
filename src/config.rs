@@ -87,6 +87,9 @@ pub struct HostEntry {
     /// The host's knock (KNOCK_DESIGN §6.1): `None` leaves it to the
     /// alias, a value of `None` is `knock: none` and drops the alias's.
     pub knock: Option<Setting<Option<Knock>>>,
+    /// The window-title prefix for this host (acs-1ncw); `None` leaves it
+    /// to the alias.
+    pub title_prefix: Option<Setting<String>>,
     pub origin: Origin,
     /// The `-J` jump chain this entry is reached through (acs-s9hl): set
     /// only by [`crate::alias::resolve`] on the entry it chooses for an
@@ -143,6 +146,9 @@ pub struct Alias {
     /// The alias whose chosen host this alias's hosts are reached through,
     /// as ssh's `-J` (acs-s9hl, DESIGN §7.3); `None` dials them directly.
     pub tunnel_via: Option<Setting<String>>,
+    /// The window-title prefix of every entry that sets none itself
+    /// (acs-1ncw); `None` leaves it to the global setting.
+    pub title_prefix: Option<Setting<String>>,
     /// Where the alias is first defined.
     pub origin: Origin,
 }
@@ -175,6 +181,10 @@ pub struct Config {
     /// The `-L` specs every session forwards (acs-odd, DESIGN §7.1); empty
     /// by default. They join the ones given on the command line.
     pub local_forwards: Setting<Vec<String>>,
+    /// What every window title the program sets starts with (acs-1ncw,
+    /// DESIGN §5.4), placeholders and all; [`NO_TITLE_PREFIX`] (the
+    /// default) for none.
+    pub title_prefix: Setting<String>,
     /// Aliases in the order first defined, each with its hosts in order.
     pub hosts: Vec<Alias>,
     /// The files that were read, global first.
@@ -194,6 +204,7 @@ impl Default for Config {
             prefer_local_network: Setting::default(false),
             reachability_interval: Setting::default(DEFAULT_REACHABILITY_INTERVAL),
             local_forwards: Setting::default(Vec::new()),
+            title_prefix: Setting::default(NO_TITLE_PREFIX.to_string()),
             hosts: Vec::new(),
             files: Vec::new(),
         }
@@ -216,6 +227,9 @@ pub enum Kind {
     Name,
     /// An alias's name, held as a [`Val::Path`]: see [`validate_alias`].
     Alias,
+    /// A window-title prefix, held as a [`Val::Path`]: see
+    /// [`parse_title_prefix`].
+    Title,
 }
 
 /// A setting's value, of whichever [`Kind`].
@@ -407,6 +421,13 @@ pub const SETTINGS: &[Def] = &[
         global: None,
         alias: field!(tunnel_via),
     },
+    // On a host entry too (`HOST_KEYS`), over the alias's (acs-1ncw).
+    Def {
+        key: "title_prefix",
+        kind: Kind::Title,
+        global: field!(title_prefix),
+        alias: field!(title_prefix),
+    },
 ];
 
 /// The row of setting `key`.
@@ -443,6 +464,9 @@ impl Def {
             Kind::Alias => string_value(n)
                 .and_then(|a| validate_alias(&a).map(|()| a))
                 .map(Val::Path),
+            Kind::Title => string_value(n)
+                .and_then(|t| parse_title_prefix(&t))
+                .map(Val::Path),
         }
     }
 }
@@ -457,6 +481,7 @@ pub const HOST_KEYS: &[&str] = &[
     "prefer",
     "local_networks",
     "knock",
+    "title_prefix",
 ];
 
 /// The key of a host's knock, on an entry and on an alias (KNOCK_DESIGN
@@ -467,6 +492,49 @@ pub const KNOCK: &str = "knock";
 /// taken — in a file, in `acs config set`, and as `-L none` on the command
 /// line. A forward spec can never be this word, so nothing is shadowed.
 pub const NO_FORWARDS: &str = "none";
+
+/// The `title_prefix` that sets none (acs-1ncw): the default, and how an
+/// alias or a host turns off one set higher up.
+pub const NO_TITLE_PREFIX: &str = "none";
+
+/// The placeholders a `title_prefix` may hold (acs-1ncw).
+pub const TITLE_PLACEHOLDERS: &[&str] = &["alias", "host", "user", "session"];
+
+/// A `title_prefix` as a file and `acs config set` take it: not empty (that
+/// is `none`), no control character — the prefix goes inside the
+/// program's own title sequence, which one would end — and no `{…}` but
+/// [`TITLE_PLACEHOLDERS`].
+pub fn parse_title_prefix(text: &str) -> Result<String, String> {
+    if text.is_empty() {
+        return Err(format!(
+            "expected a prefix, or {NO_TITLE_PREFIX} for none, found an empty string"
+        ));
+    }
+    if text.chars().any(char::is_control) {
+        return Err("a title prefix cannot hold a control character".into());
+    }
+    let mut rest = text;
+    while let Some(open) = rest.find('{') {
+        let after = &rest[open + 1..];
+        let name = after.find('}').map(|close| &after[..close]);
+        match name {
+            Some(n) if TITLE_PLACEHOLDERS.contains(&n) => rest = &after[n.len() + 1..],
+            _ => {
+                // An unclosed one is shown as it is written.
+                let shown = name.map_or(after.to_string(), |n| format!("{n}}}"));
+                return Err(format!(
+                    "unknown placeholder '{{{shown}' (placeholders: {})",
+                    TITLE_PLACEHOLDERS
+                        .iter()
+                        .map(|p| format!("{{{p}}}"))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                ));
+            }
+        }
+    }
+    Ok(text.to_string())
+}
 
 /// `reachability_timeout` when nothing sets it.
 pub const DEFAULT_REACHABILITY_TIMEOUT: Duration = Duration::from_millis(500);
@@ -746,6 +814,20 @@ impl Config {
             .and_then(|e| e.persist.as_ref())
             .or_else(|| alias.and_then(|a| a.persist.as_ref()))
             .unwrap_or(&self.persist)
+    }
+
+    /// `title_prefix` for a host reached through `alias` as its `entry`:
+    /// the entry's own setting, else the alias's, else the global one
+    /// (acs-1ncw), as `persist` goes.
+    pub fn title_prefix_for<'a>(
+        &'a self,
+        alias: Option<&'a Alias>,
+        entry: Option<&'a HostEntry>,
+    ) -> &'a Setting<String> {
+        entry
+            .and_then(|e| e.title_prefix.as_ref())
+            .or_else(|| alias.and_then(|a| a.title_prefix.as_ref()))
+            .unwrap_or(&self.title_prefix)
     }
 
     /// `reachability_tcp` for `alias`: its own setting, else the global
@@ -1127,6 +1209,7 @@ fn host_entry(item: &Node, at: &dyn Fn(&Node) -> Origin) -> Result<HostEntry, St
     let mut persist = None;
     let mut networks = Vec::new();
     let mut knock = None;
+    let mut title_prefix = None;
     for (k, v) in fields {
         match k.as_str() {
             "host" => {
@@ -1171,6 +1254,15 @@ fn host_entry(item: &Node, at: &dyn Fn(&Node) -> Origin) -> Result<HostEntry, St
                     });
                 }
             }
+            "title_prefix" => {
+                if v.value != Value::Null {
+                    let t = string_value(v).and_then(|t| parse_title_prefix(&t));
+                    title_prefix = Some(Setting {
+                        value: field(k, v, t)?,
+                        origin: Some(at(v)),
+                    });
+                }
+            }
             other => {
                 return Err(format!(
                     "unknown key '{other}' in a host entry (known: {})",
@@ -1189,6 +1281,7 @@ fn host_entry(item: &Node, at: &dyn Fn(&Node) -> Origin) -> Result<HostEntry, St
         persist,
         local_networks: networks,
         knock,
+        title_prefix,
         origin: at(item),
         jump: None,
     })
@@ -1413,7 +1506,7 @@ mod tests {
             ),
             (
                 "x: 1\n",
-                ":1: unknown setting 'x' (known: install_on_remote, update_check, command_bell, redraw_on_reconnect, reachability_timeout, reachability_tcp, persist, reachability_interval, prefer_local_network, local_forwards, aliases)",
+                ":1: unknown setting 'x' (known: install_on_remote, update_check, command_bell, redraw_on_reconnect, reachability_timeout, reachability_tcp, persist, reachability_interval, prefer_local_network, local_forwards, title_prefix, aliases)",
             ),
             ("aliases: [a]\n", ":1: aliases: expected a mapping"),
             // acs-9yv: a bad network on a host entry, and the setting's
@@ -1662,7 +1755,7 @@ aliases:
             ),
             (
                 "aliases:\n  d:\n    port: 22\n",
-                ":3: aliases.d: unknown key 'port' (an alias takes identity_file, user, redraw_on_reconnect, reachability_timeout, reachability_tcp, persist, reachability_interval, prefer_local_network, local_forwards, tunnel_via, knock, hosts; a single host entry needs 'host: <name>')",
+                ":3: aliases.d: unknown key 'port' (an alias takes identity_file, user, redraw_on_reconnect, reachability_timeout, reachability_tcp, persist, reachability_interval, prefer_local_network, local_forwards, tunnel_via, title_prefix, knock, hosts; a single host entry needs 'host: <name>')",
             ),
             (
                 "aliases:\n  d:\n    - host: a\n      identity_file: {k: v}\n",
@@ -1746,6 +1839,67 @@ aliases:
         for p in ["~bob/.ssh/id", "/abs/~/x", "rel/key", "~x"] {
             assert_eq!(expand_home(p), p);
         }
+    }
+
+    #[test]
+    fn title_prefix_at_every_level_none_and_placeholders() {
+        // acs-1ncw: off by default.
+        let c = load("", "aliases:\n  a: [{host: a1}]\n").unwrap();
+        assert_eq!(c.title_prefix.value, NO_TITLE_PREFIX);
+        assert_eq!(c.title_prefix_for(c.alias("a"), None).value, "none");
+        let c = load(
+            "title_prefix: 'g: '\n",
+            "aliases:\n  a:\n    title_prefix: \"{alias}: \"\n    hosts:\n      - host: a1\n        title_prefix: none\n      - host: a2\n      - host: a3\n        title_prefix: '[{user}@{host} {session}] '\n  b: [{host: b1}]\n",
+        )
+        .unwrap();
+        let a = c.alias("a").unwrap();
+        let b = c.alias("b").unwrap();
+        let p = |alias, entry| c.title_prefix_for(alias, entry).value.as_str();
+        assert_eq!(p(Some(a), Some(&a.entries[0])), "none");
+        assert_eq!(p(Some(a), Some(&a.entries[1])), "{alias}: ");
+        assert_eq!(
+            p(Some(a), Some(&a.entries[2])),
+            "[{user}@{host} {session}] "
+        );
+        assert_eq!(p(Some(a), None), "{alias}: ");
+        assert_eq!(p(Some(b), Some(&b.entries[0])), "g: ");
+        assert_eq!(p(None, None), "g: ");
+        assert_eq!(
+            c.title_prefix_for(Some(a), Some(&a.entries[0]))
+                .origin
+                .as_ref()
+                .unwrap()
+                .line,
+            6
+        );
+        // A later file's alias setting replaces an earlier one's.
+        let c = load(
+            "aliases:\n  a:\n    title_prefix: 'x '\n    hosts: [{host: a1}]\n",
+            "aliases:\n  a:\n    title_prefix: none\n",
+        )
+        .unwrap();
+        assert_eq!(c.title_prefix_for(c.alias("a"), None).value, "none");
+        for (text, why) in [
+            ("title_prefix: '{nope}: '\n", "unknown placeholder '{nope}'"),
+            ("title_prefix: '{alias'\n", "unknown placeholder '{alias'"),
+            ("title_prefix: ''\n", "found an empty string"),
+            ("title_prefix: \"a\\tb\"\n", "control character"),
+            (
+                "aliases:\n  d:\n    - host: a\n      title_prefix: '{x}'\n",
+                "title_prefix: unknown placeholder '{x}' (placeholders: {alias} {host} {user} {session}) (line 4)",
+            ),
+            (
+                "aliases:\n  d:\n    title_prefix: [a]\n    hosts: [{host: a}]\n",
+                "aliases.d: title_prefix: expected a name",
+            ),
+        ] {
+            let e = load("", text).unwrap_err();
+            assert!(e.contains(why), "{text:?}: {e}");
+        }
+        assert_eq!(
+            parse_title_prefix("{{host}}").unwrap_err(),
+            "unknown placeholder '{{host}' (placeholders: {alias} {host} {user} {session})"
+        );
     }
 
     #[test]
