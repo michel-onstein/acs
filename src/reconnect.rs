@@ -337,6 +337,10 @@ fn redial_alias(args: &mut crate::cli::ClientArgs, state: &mut State) -> bool {
     let before = route(&args.conn);
     match client::resolve_alias(&mut args.conn, &name) {
         Ok(()) => {
+            if let Some(p) = state.title_prefix.as_mut() {
+                p.update(&args.conn);
+            }
+            state.retitle();
             let now = route(&args.conn);
             if now != before {
                 clear_status(state);
@@ -492,7 +496,9 @@ fn offline(
 /// written since, which may have scrolled it off its row.
 pub(crate) fn show_status(state: &mut State, msg: &str) {
     let rows = status_row();
-    let mut line = format!("\x1b]2;acs: {} — {msg}\x07", state.host).into_bytes();
+    let mut line = b"\x1b]2;".to_vec();
+    line.extend_from_slice(&state.title_bytes);
+    line.extend_from_slice(format!("acs: {} — {msg}\x07", state.host).as_bytes());
     line.extend_from_slice(
         format!("\x1b7\x1b[{rows};1H\x1b[2K\x1b[7macs: {msg}\x1b[0m\x1b8").as_bytes(),
     );
@@ -555,8 +561,11 @@ fn take_status_down(state: &mut State, retitle: bool) {
 
 /// The `OSC 2` that puts the window title back after an outage: the
 /// program's last ([`crate::modes::ModeObserver::title`]), or `acs: <host>`.
-fn restored_title(state: &State) -> Vec<u8> {
+pub(crate) fn restored_title(state: &State) -> Vec<u8> {
     let mut out = b"\x1b]2;".to_vec();
+    // The program's title is remembered as it wrote it, without the
+    // prefix (acs-1ncw): the prefix is the one in force now.
+    out.extend_from_slice(&state.title_bytes);
     match state.observer.title() {
         Some(t) => out.extend_from_slice(t),
         None => out.extend_from_slice(format!("acs: {}", state.host).as_bytes()),

@@ -913,6 +913,7 @@ fn every_setting_in_the_table_round_trips() {
             Kind::Path => "~/.ssh/k",
             Kind::Name => "svc",
             Kind::Alias => "e",
+            Kind::Title => "at-{alias}",
         };
         if d.global.is_some() {
             let before = h.ok(&["config", "get", d.key]);

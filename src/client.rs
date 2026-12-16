@@ -12,13 +12,14 @@ use std::time::{Duration, Instant};
 
 use crate::cli::{self, ClientArgs, Connection, Parsed, Target};
 use crate::keys::{self, Action, Detector};
-use crate::modes::ModeObserver;
+use crate::modes::{ModeObserver, Stop};
 use crate::outq::OutQueue;
 use crate::proto::{self, AttachKind, Decoder, Hello, Marker, MarkerScanner, Mode, Msg, Resume};
 use crate::resume::Unacked;
 use crate::ssh::{self, Call};
 use crate::sys;
 use crate::timing::{Phase, Timing};
+use crate::title::TitlePrefix;
 use crate::tty::{self, RawMode};
 
 const STDIN: RawFd = 0;
@@ -226,7 +227,7 @@ pub(crate) fn reachability_interval(args: &ClientArgs) -> Duration {
 
 /// The alias `conn` goes through, resolved or not yet: `[user@]<alias>` as
 /// given.
-fn alias_of(conn: &Connection) -> Option<&crate::config::Alias> {
+pub(crate) fn alias_of(conn: &Connection) -> Option<&crate::config::Alias> {
     let name = conn.alias.as_deref().unwrap_or(&conn.transport.destination);
     conn.config.alias(crate::alias::split_user(name).1)
 }
@@ -841,7 +842,14 @@ impl Link {
     /// wait is [`REAP_BOUND`]; an ssh that has not exited by then, or
     /// that a signal ended, is the connection, as before this rule.
     fn eof(&mut self) -> LinkEnd {
-        let until = Instant::now() + REAP_BOUND;
+        self.eof_within(REAP_BOUND)
+    }
+
+    /// [`Link::eof`] with the wait given: the tests pass a bound no busy
+    /// machine reaches, so an ssh that exits is never read as one still
+    /// running (acs-cgvc).
+    fn eof_within(&mut self, bound: Duration) -> LinkEnd {
+        let until = Instant::now() + bound;
         while self.muxed {
             match self.child.try_wait() {
                 Ok(Some(s)) if s.code().is_some_and(|c| c != 255) => return LinkEnd::Exited,
@@ -1541,6 +1549,24 @@ pub struct State {
     pub welcomed_at: Option<std::time::Instant>,
     /// A command on pipes, not a terminal (DESIGN §5.5).
     pub pipe: Option<crate::exec::Pipe>,
+    /// The window-title prefix in force (acs-1ncw, DESIGN §5.4), if any.
+    pub title_prefix: Option<TitlePrefix>,
+    /// That prefix rendered for this session, as [`write_frame`] puts it
+    /// in front of every title the program sets; empty for none.
+    pub title_bytes: Vec<u8>,
+}
+
+impl State {
+    /// Render the title prefix again, after what its placeholders stand
+    /// for changed: the session became known, or a redial chose another
+    /// host.
+    pub fn retitle(&mut self) {
+        self.title_bytes = self
+            .title_prefix
+            .as_ref()
+            .map(|p| p.render(self.session.as_deref()))
+            .unwrap_or_default();
+    }
 }
 
 /// Why a link ended, so far as this side can tell (acs-n1m). It decides
@@ -1752,7 +1778,13 @@ pub fn run(
             .map(|_| args.conn.transport.clone()),
         welcomed_at: None,
         pipe: pipe.then(|| crate::exec::Pipe::new(args.null_stdin)),
+        // On pipes there is no window to title, only the command's bytes.
+        title_prefix: (!pipe)
+            .then(|| TitlePrefix::for_connection(&args.conn))
+            .flatten(),
+        title_bytes: Vec::new(),
     };
+    state.retitle();
     let mut raw: Option<RawMode> = None;
     let result = crate::reconnect::run(
         &args,
@@ -2177,36 +2209,60 @@ fn write_output(state: &mut State, bytes: &[u8]) -> io::Result<()> {
 }
 
 fn write_frame(state: &mut State, bytes: &[u8]) -> io::Result<()> {
-    if !state.bell_pending && !notes::waiting() {
-        sys::write_all(STDOUT, bytes)?;
+    write_frame_to(state, bytes, &mut |b| sys::write_all(STDOUT, b))
+}
+
+/// [`write_frame`] through `write`, which tests stand in for the terminal.
+fn write_frame_to(
+    state: &mut State,
+    bytes: &[u8],
+    write: &mut dyn FnMut(&[u8]) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut boundary = state.bell_pending || notes::waiting();
+    let titles = !state.title_bytes.is_empty();
+    if !boundary && !titles {
+        write(bytes)?;
         state.observer.observe(bytes);
         return Ok(());
     }
-    // Nowhere in this frame may acs put anything of its own: it is all one
-    // unfinished sequence, and what is waiting waits for the next.
-    let Some(n) = state.observer.observe_to_boundary(bytes) else {
-        return sys::write_all(STDOUT, bytes);
-    };
-    // Up to the boundary, with the bell spliced in as one write.
-    let head = &bytes[..n];
-    if state.bell_pending {
-        state.bell_pending = false;
-        let mut buf = Vec::with_capacity(n + 1);
-        buf.extend_from_slice(head);
-        buf.push(0x07);
-        sys::write_all(STDOUT, &buf)?;
-    } else {
-        sys::write_all(STDOUT, head)?;
+    let mut out = Vec::with_capacity(bytes.len() + 1);
+    let mut rest = bytes;
+    loop {
+        let (n, stop) = state.observer.observe_until(rest, boundary, titles);
+        out.extend_from_slice(&rest[..n]);
+        rest = &rest[n..];
+        match stop {
+            // Nowhere further in this frame may acs put anything of its
+            // own: it is all one unfinished sequence, and what is waiting
+            // waits for the next.
+            None => break,
+            // A title opens: the prefix goes in front of it (acs-1ncw).
+            Some(Stop::Title) => out.extend_from_slice(&state.title_bytes),
+            Some(Stop::Boundary) => {
+                boundary = false;
+                // Up to the boundary, with the bell spliced in as one write.
+                if state.bell_pending {
+                    state.bell_pending = false;
+                    out.push(0x07);
+                }
+                if !out.is_empty() {
+                    write(&out)?;
+                    out.clear();
+                }
+                // The held notes go here, between the two halves of the
+                // frame: on fd 2 rather than fd 1, so they cannot be part
+                // of that one write, but the terminal sees them in the
+                // order they are written. The rest of the frame follows
+                // and may open a sequence of its own; that is the next
+                // note's problem, not this one's.
+                notes::stream(&state.observer);
+            }
+        }
     }
-    // The held notes go here, between the two halves of the frame: on fd 2
-    // rather than fd 1, so they cannot be part of that one write, but the
-    // terminal sees them in the order they are written. The rest of the
-    // frame follows and may open a sequence of its own; that is the next
-    // note's problem, not this one's.
-    notes::stream(&state.observer);
-    sys::write_all(STDOUT, &bytes[n..])?;
-    state.observer.observe(&bytes[n..]);
-    Ok(())
+    if out.is_empty() {
+        return Ok(());
+    }
+    write(&out)
 }
 
 /// Send INPUT for bytes for the program: what the user typed, or the
@@ -2368,6 +2424,7 @@ fn serve(
                         return Outcome::Exit(code::ERROR);
                     }
                     state.session = Some(w.session.clone());
+                    state.retitle();
                     state.instance = Some(w.instance);
                     state.unacked.rebase(w.input_seq, same);
                     if !same {
@@ -2924,23 +2981,28 @@ mod tests {
                 muxed,
             }
         };
-        let eof = |sh: &str, muxed: bool| {
+        // acs-cgvc: the reading is not raced against the clock. A shell
+        // that exits gets a bound no loaded machine reaches (the wait ends
+        // at the exit, not the bound); only the ssh still running is given
+        // a short one, and only a lower bound is asserted on it.
+        let eof = |sh: &str, muxed: bool, bound: Duration| {
             let mut l = link(sh, muxed);
             let t = Instant::now();
-            let why = l.eof();
+            let why = l.eof_within(bound);
             l.close();
             (why, t.elapsed())
         };
-        assert_eq!(eof("exit 1", true).0, LinkEnd::Exited);
-        assert_eq!(eof("exit 6", true).0, LinkEnd::Exited);
-        assert_eq!(eof("exit 255", true).0, LinkEnd::Transport);
-        assert_eq!(eof("kill -9 $$", true).0, LinkEnd::Transport);
-        let (why, took) = eof("exec sleep 30", true);
+        let ample = Duration::from_secs(60);
+        assert_eq!(eof("exit 1", true, ample).0, LinkEnd::Exited);
+        assert_eq!(eof("exit 6", true, ample).0, LinkEnd::Exited);
+        assert_eq!(eof("exit 255", true, ample).0, LinkEnd::Transport);
+        assert_eq!(eof("kill -9 $$", true, ample).0, LinkEnd::Transport);
+        let (why, took) = eof("exec sleep 30", true, REAP_BOUND);
         assert_eq!(why, LinkEnd::Transport);
-        assert!(took >= REAP_BOUND && took < REAP_BOUND * 20, "{took:?}");
-        let (why, took) = eof("exec sleep 30", false);
+        assert!(took >= REAP_BOUND, "gave up before the bound: {took:?}");
+        let (why, took) = eof("exec sleep 30", false, ample);
         assert_eq!(why, LinkEnd::Transport);
-        assert!(took < REAP_BOUND, "a link off the master waited: {took:?}");
+        assert!(took < ample, "a link off the master waited: {took:?}");
     }
 
     /// acs-odd: the configured `local_forwards` join the command line's
@@ -3097,6 +3159,70 @@ mod tests {
         assert_eq!(notes::written(), ["acs: plain\r\n"]);
     }
 
+    /// acs-1ncw: with a title prefix, every title the program sets is
+    /// written with the prefix in front, frames split anywhere, the bell
+    /// still at the first boundary; the title put back after an outage has
+    /// it too, in front of the program's title as the program wrote it.
+    #[test]
+    fn a_title_prefix_goes_in_front_of_every_title() {
+        let mut conn = Connection::new(crate::ssh::Transport::new("a"), 0);
+        conn.alias = Some("lab".into());
+        conn.config.title_prefix.value = "{alias}/{session}: ".into();
+        let mut state = test_state();
+        state.title_prefix = crate::title::TitlePrefix::for_connection(&conn);
+        state.session = Some("main".into());
+        state.retitle();
+        assert_eq!(state.title_bytes, b"lab/main: ");
+        let stream = b"$ \x1b]2;vim x\x07\x1b]1;icon\x07";
+        let want = b"$ \x1b]2;lab/main: vim x\x07\x1b]1;icon\x07";
+        for split in 0..=stream.len() {
+            let mut out = Vec::new();
+            state.observer = ModeObserver::new();
+            for frame in [&stream[..split], &stream[split..]] {
+                write_frame_to(&mut state, frame, &mut |b| {
+                    out.extend_from_slice(b);
+                    Ok(())
+                })
+                .unwrap();
+            }
+            assert_eq!(out, want, "split at {split}");
+        }
+        assert_eq!(state.observer.title(), Some(&b"vim x"[..]));
+        assert_eq!(
+            crate::reconnect::restored_title(&state),
+            b"\x1b]2;lab/main: vim x\x07"
+        );
+        // The bell waits for the title to end, and the prefix is still put
+        // in front of the next.
+        state.observer = ModeObserver::new();
+        state.observer.observe(b"\x1b]0;");
+        state.bell_pending = true;
+        let mut out = Vec::new();
+        write_frame_to(&mut state, b"t\x07\x1b]0;u\x07", &mut |b| {
+            out.extend_from_slice(b);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(out, b"t\x07\x07\x1b]0;lab/main: u\x07");
+        assert!(!state.bell_pending);
+        // With no title set, the neutral one has the prefix too.
+        state.observer = ModeObserver::new();
+        assert_eq!(
+            crate::reconnect::restored_title(&state),
+            b"\x1b]2;lab/main: acs: devbox\x07"
+        );
+        // With none, frames pass as they are.
+        state.title_prefix = None;
+        state.retitle();
+        let mut out = Vec::new();
+        write_frame_to(&mut state, stream, &mut |b| {
+            out.extend_from_slice(b);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(out, stream);
+    }
+
     /// Regression (acs-esyy): while a redial has handed ssh the terminal,
     /// a note — a `-v` network trace, a dial phase — is held rather than
     /// written into ssh's prompt, and taking the terminal back writes every
@@ -3159,6 +3285,8 @@ mod tests {
             master: None,
             welcomed_at: None,
             pipe: None,
+            title_prefix: None,
+            title_bytes: Vec::new(),
         }
     }
 
@@ -3261,6 +3389,7 @@ mod tests {
                 value: k.map(|s| Knock::parse(s).unwrap()),
                 origin: None,
             }),
+            title_prefix: None,
             origin: Origin::default(),
             jump: None,
         };

@@ -1364,6 +1364,11 @@ mod tests {
 
     /// `Route::read` gives `None` for an ssh -G that fails, exits non-zero
     /// or outlasts its deadline, and the route for one that answers.
+    ///
+    /// acs-undu: only the slow call has a tight deadline. Under the whole
+    /// suite's load the first exec of the freshly written fake took over
+    /// 700 ms on macOS, so a shared 500 ms deadline failed the answering
+    /// call; the calls that answer get one they never come near.
     #[test]
     fn route_read_fails_on_a_failing_or_slow_ssh_dash_g() {
         let dir = TempDir::new();
@@ -1372,27 +1377,22 @@ mod tests {
             &fake,
             "#!/bin/sh\nfor d; do :; done\n\
              case \"$d\" in\n\
-             slow) sleep 5 ;;\n\
+             slow) sleep 30 ;;\n\
              broken) echo 'hostname h'; exit 255 ;;\n\
              *) printf 'hostname %s\\nport 22\\n' \"$d\" ;;\n\
              esac\n",
         )
         .unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let read = |dest: &str| {
-            Route::read(
-                fake.as_os_str(),
-                &[],
-                dest,
-                std::time::Duration::from_millis(500),
-            )
-        };
-        let ok = read("box").expect("an answering ssh -G");
+        let read = |dest: &str, deadline| Route::read(fake.as_os_str(), &[], dest, deadline);
+        let ample = std::time::Duration::from_secs(20);
+        let ok = read("box", ample).expect("an answering ssh -G");
         assert_eq!((ok.hostname.as_deref(), ok.port), (Some("box"), Some(22)));
-        assert_eq!(read("broken"), None);
+        assert_eq!(read("broken", ample), None);
+        // Killed at its deadline, far short of the 30 s it sleeps.
         let start = std::time::Instant::now();
-        assert_eq!(read("slow"), None);
-        assert!(start.elapsed() < std::time::Duration::from_secs(4));
+        assert_eq!(read("slow", std::time::Duration::from_millis(500)), None);
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
         let missing = dir.path().join("no-such-ssh");
         assert_eq!(
             Route::read(

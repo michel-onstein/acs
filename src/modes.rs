@@ -40,6 +40,15 @@ const TRACKED: &[(u16, bool)] = &[
 
 const ALT_SCREEN: &[u16] = &[1049, 1047, 47];
 
+/// Where [`ModeObserver::observe_until`] stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stop {
+    /// Between sequences and characters.
+    Boundary,
+    /// Right after the `;` that opens a window title.
+    Title,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Lex {
     Ground,
@@ -81,6 +90,9 @@ pub struct ModeObserver {
     /// can be written again after a reconnect on a terminal without the
     /// xterm title stack (DESIGN §5.4).
     title: Option<Vec<u8>>,
+    /// The byte just stepped was the `;` of an `OSC 0 ;` or `OSC 2 ;`: the
+    /// title itself starts with the next one (acs-1ncw).
+    title_opened: bool,
     /// The program's modes are switched off for a prompt of someone else's
     /// ([`ModeObserver::prompt_reset`]), and owed back.
     prompting: bool,
@@ -204,6 +216,34 @@ impl ModeObserver {
         self.lex.unwrap_or(Lex::Ground) == Lex::Ground && self.utf8_left == 0
     }
 
+    /// Observe `bytes` up to the first stop: a boundary when `boundary`
+    /// asks for one ([`ModeObserver::at_boundary`], checked before each
+    /// byte, so 0 when already at one), or — with `titles` — just past the
+    /// `ESC ] 0 ;` or `ESC ] 2 ;` that opens a window title, where a prefix
+    /// goes (acs-1ncw). Returns how many bytes were observed and what
+    /// stopped there; `None` when all were observed and nothing did.
+    pub fn observe_until(
+        &mut self,
+        bytes: &[u8],
+        boundary: bool,
+        titles: bool,
+    ) -> (usize, Option<Stop>) {
+        let mut i = 0;
+        loop {
+            if boundary && self.at_boundary() {
+                return (i, Some(Stop::Boundary));
+            }
+            let Some(&b) = bytes.get(i) else {
+                return (i, None);
+            };
+            self.step(b);
+            i += 1;
+            if titles && self.title_opened {
+                return (i, Some(Stop::Title));
+            }
+        }
+    }
+
     /// Observe `bytes` up to the first boundary ([`ModeObserver::at_boundary`]);
     /// returns how many were observed to get there (0 if already at one), or
     /// `None` when all of them were and none came.
@@ -305,6 +345,7 @@ impl ModeObserver {
     }
 
     fn step(&mut self, b: u8) {
+        self.title_opened = false;
         let lex = self.lex.unwrap_or(Lex::Ground);
         self.lex = Some(match lex {
             Lex::Ground => {
@@ -379,6 +420,7 @@ impl ModeObserver {
                 _ => {
                     if let Some(body) = self.osc.as_mut() {
                         body.push(b);
+                        self.title_opened = matches!(body.as_slice(), b"0;" | b"2;");
                         if body.len() > TITLE_MAX {
                             self.osc = None;
                         }
@@ -905,6 +947,74 @@ mod tests {
         assert_eq!(o.title(), Some(&b"ab"[..]));
         o.observe(b"\x1b]2;\x07");
         assert_eq!(o.title(), Some(&b""[..]));
+    }
+
+    /// `stream` with `prefix` after every title opening, fed in `frames`
+    /// as [`ModeObserver::observe_until`] stops: what the client writes
+    /// (acs-1ncw).
+    fn prefixed(o: &mut ModeObserver, frames: &[&[u8]], prefix: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for frame in frames {
+            let mut rest = *frame;
+            loop {
+                let (n, stop) = o.observe_until(rest, false, true);
+                out.extend_from_slice(&rest[..n]);
+                rest = &rest[n..];
+                match stop {
+                    Some(Stop::Title) => out.extend_from_slice(prefix),
+                    Some(Stop::Boundary) => unreachable!("not asked for"),
+                    None => break,
+                }
+            }
+        }
+        out
+    }
+
+    /// acs-1ncw: a stop right after `ESC ] 0 ;` and `ESC ] 2 ;`, however
+    /// the frames split them, and nowhere else.
+    #[test]
+    fn observe_until_stops_where_a_title_opens() {
+        let stream = b"a\x1b]2;vim\x07b\x1b]0;top\x1b\\c";
+        let want = b"a\x1b]2;P vim\x07b\x1b]0;P top\x1b\\c";
+        assert_eq!(prefixed(&mut ModeObserver::new(), &[stream], b"P "), want);
+        for split in 0..=stream.len() {
+            let (x, y) = stream.split_at(split);
+            let mut o = ModeObserver::new();
+            assert_eq!(prefixed(&mut o, &[x, y], b"P "), want, "split at {split}");
+            // The title is remembered as the program wrote it.
+            assert_eq!(o.title(), Some(&b"top"[..]), "split at {split}");
+        }
+        // Not the icon name, a hyperlink, a DCS, a title inside a CSI's
+        // parameters, or `2;` in plain text.
+        let others: &[u8] = b"\x1b]1;icon\x07\x1b]8;;u\x1b\\\x1bP2;q\x1b\\\x1b[2;3H 2; 0;";
+        assert_eq!(prefixed(&mut ModeObserver::new(), &[others], b"P "), others);
+        // A title the stream skipped into (a resync) is not opened again,
+        // and an empty title is still prefixed.
+        let mut o = ModeObserver::new();
+        o.observe(b"\x1b]2");
+        o.resync();
+        assert_eq!(
+            prefixed(&mut o, &[b";x\x07\x1b]2;\x07"], b"P"),
+            b";x\x07\x1b]2;P\x07"
+        );
+        // Without `titles`, nothing stops.
+        let mut o = ModeObserver::new();
+        assert_eq!(o.observe_until(stream, false, false), (stream.len(), None));
+        // A boundary comes first when it is asked for.
+        let mut o = ModeObserver::new();
+        assert_eq!(
+            o.observe_until(b"\x1b]2;t", true, true),
+            (0, Some(Stop::Boundary))
+        );
+        o.observe(b"\x1b]");
+        assert_eq!(
+            o.observe_until(b"2;t\x07x", true, true),
+            (2, Some(Stop::Title))
+        );
+        assert_eq!(
+            o.observe_until(b"t\x07x", true, true),
+            (2, Some(Stop::Boundary))
+        );
     }
 
     #[test]

@@ -1314,6 +1314,24 @@ lossless resume will not repaint it. So:
    the same detector, which outlives both the wait and the link (§6.1), so a
    press held when a backoff expires into a redial is still held when the
    wait comes back.
+5. **A title prefix** (`title_prefix`, §7.2, acs-1ncw), when one is set,
+   goes in front of every window title the program sets, so a window says
+   which host it is on. The mode observer (§6.4) stops right after the
+   `ESC ] 0 ;` or `ESC ] 2 ;` that opens a title; the client writes the
+   prefix there and the rest of the title follows as the program wrote it.
+   Nothing is held back, so a title split across frames is prefixed all
+   the same, and the bell and notes still wait for the first boundary.
+   `OSC 1` (the icon name) is left alone. The observer remembers the
+   program's title without the prefix, and the title set again after an
+   outage (item 3) gets the prefix in force then, as do the outage title
+   itself (`<prefix>acs: <host> — connection lost …`) and the neutral
+   `acs: <host>`. Its placeholders are filled in again when the session
+   becomes known (`{session}` is empty before the first WELCOME of `--new`)
+   and after a redial chose another host. Nothing is prefixed on pipes
+   (§5.5). A program that asks for the title with `CSI 21 t` gets it back
+   with the prefix, which is the title the terminal holds. A program that
+   never sets a title leaves the window's as it was: acs sets none at
+   attach.
 
 ### 5.5 A command on pipes
 
@@ -2106,6 +2124,7 @@ persist: false                 # wait for a lost host, pinging it (§5.3)
 reachability_interval: 5s      # how often a lost host is pinged (§5.3)
 local_forwards:                # ports every session forwards, as -L (§7.1)
   - 8080:localhost:80
+title_prefix: "{alias}: "      # before every window title (§5.4); default none
 aliases:                       # acs devbox tries its hosts in order
   devbox:
     - host: devbox.lan
@@ -2116,6 +2135,7 @@ aliases:                       # acs devbox tries its hosts in order
       persist: true            # wait for this host when it is lost (§5.3)
       prefer: true             # used over devbox.lan when both answer (§7.3)
       knock: 7000,8000:udp,9000 # knock first, as knockd expects (KNOCK_DESIGN)
+      title_prefix: "[{host}] " # this host's title prefix, over the alias's
     - host: devbox.site
       local_networks:          # first when THIS machine is on one of these
         - 172.16.0.0/16
@@ -2130,6 +2150,7 @@ aliases:                       # acs devbox tries its hosts in order
     prefer_local_network: true # hosts on this machine's networks first
     local_forwards:            # over the global list; `none` for no forward
       - 5432:db.internal:5432
+    title_prefix: none         # no prefix for this alias's windows
     knock:                     # every entry's knock, unless it sets its own
       sequence: 7000,8000,9000
       wait: 500ms              # after the last knock (default 200ms)
@@ -2158,14 +2179,14 @@ aliases:                       # acs devbox tries its hosts in order
   the setting came from, and exits with the install-failed code (254).
 - `aliases` is parsed and validated: `host` is required, `user`,
   `identity_file`, `reachability_check` (default `true`), `prefer`
-  (default `false`, §7.3), `persist`, `local_networks` (§7.3) and `knock`
-  are optional, and one entry may be
+  (default `false`, §7.3), `persist`, `local_networks` (§7.3), `knock`
+  and `title_prefix` are optional, and one entry may be
   written without the list. How an alias is resolved is §7.3.
 - **An alias's own settings**: an alias is a list of entries (or one entry,
   a mapping with `host`), or a mapping of its settings — `identity_file`,
   `user`, `redraw_on_reconnect`, `reachability_timeout`, `reachability_tcp`,
   `persist`, `reachability_interval`, `prefer_local_network`,
-  `local_forwards`, `knock` and `tunnel_via` —
+  `local_forwards`, `knock`, `tunnel_via` and `title_prefix` —
   and its `hosts`, that list. The list form
   stays the usual one; the mapping is only needed for a setting shared by
   the entries. A file may give the mapping without
@@ -2182,6 +2203,17 @@ aliases:                       # acs devbox tries its hosts in order
 - **`persist`** (§5.3) is true or false at three levels: a host entry's
   beats its alias's, which beats the global one; `--persist` and
   `ACS_PERSIST` beat them all.
+- **`title_prefix`** (§5.4, acs-1ncw) is the text put in front of every
+  window title the program sets, at the same three levels as `persist`
+  (entry over alias over global), with a non-empty `ACS_TITLE_PREFIX` over
+  them all. `none` is no prefix — the default, and how an alias or an entry
+  turns off one set higher up. Its placeholders are `{alias}` (the alias,
+  or the host when there is none, so a bare `acs user@host` has one too),
+  `{host}` (the host dialled), `{user}` (the login name the destination
+  names; empty when `~/.ssh/config` decides) and `{session}`. Any other
+  `{…}`, an empty value or a control character (which would end the title
+  it goes into) is an error naming the line; quote a prefix that ends in a
+  space (`"{alias}: "`).
 - **`local_forwards`** (§7.1, acs-odd) is a list of `-L` specs, globally and
   on an alias, written as a YAML list or as one value with commas between
   the specs (`8080:localhost:80, 5432:db:5432`) — a spec has no comma in it,

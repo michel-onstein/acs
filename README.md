@@ -557,7 +557,8 @@ into it (`host unset` of its last setting turns it back into a list).
 | `reachability_interval` | how often a lost host is pinged while persisting, after the first 30 pings a second apart: `100ms` to `3600s` (default `5s`); an alias's own value wins |
 | `prefer_local_network` | try first an alias's hosts that are on a network this machine is on, IPv4 or IPv6 (default `false`); an alias's own value wins |
 | `local_forwards` | ports every session forwards, as `-L` spells them: a list, or one value with commas (`8080:localhost:80,5432:db:5432`); `none` for no forward (default). An alias's own list replaces the global one, and `-L` on the command line adds to it |
-| `aliases` | each alias name maps to a list of `host` entries, with an optional `user`, `identity_file`, `reachability_check` (default `true`), `prefer`, `persist`, `local_networks` and `knock` — or to a mapping of the alias's own settings (`identity_file`, `user`, `redraw_on_reconnect`, `reachability_timeout`, `reachability_tcp`, `persist`, `reachability_interval`, `prefer_local_network`, `local_forwards`, `knock`, `tunnel_via`) and its `hosts` |
+| `title_prefix` | put in front of every window title the program sets, e.g. `"{alias}: "` (quote it to keep the trailing space); placeholders `{alias}` (the host when there is no alias), `{host}`, `{user}`, `{session}`; `none` for no prefix (default). Also on an alias or one of its hosts, the most specific winning; `ACS_TITLE_PREFIX` over all. A title the program reads back (`CSI 21 t`) has the prefix |
+| `aliases` | each alias name maps to a list of `host` entries, with an optional `user`, `identity_file`, `reachability_check` (default `true`), `prefer`, `persist`, `local_networks`, `knock` and `title_prefix` — or to a mapping of the alias's own settings (`identity_file`, `user`, `redraw_on_reconnect`, `reachability_timeout`, `reachability_tcp`, `persist`, `reachability_interval`, `prefer_local_network`, `local_forwards`, `knock`, `tunnel_via`, `title_prefix`) and its `hosts` |
 
 A mistake in a file stops acs with the file and line, for example
 `~/.config/acs/config.yaml:2: install_on_remote: expected true or false`.
@@ -860,6 +861,9 @@ acs config host set db local_forwards 5432:db.internal:5432,8080:localhost:80
 acs config host set quiet local_forwards none         # quiet forwards nothing
 acs config host set lab knock 7000,8000:udp,9000      # knock lab's hosts first
 acs config host add gated gated.example.com --knock 7000,8000,9000
+acs config set title_prefix '{alias}: '               # "lab: vim" in lab's windows
+acs config host set prod title_prefix 'PROD {host}: '
+acs config host add lab lab.vpn --title-prefix none   # no prefix on this host
 acs config get install_on_remote
 acs config unset install_on_remote                    # back to the default
 acs config show                                       # everything, and where it is from
@@ -884,6 +888,7 @@ reached as `user@config`.
 | `ACS_REDRAW_ON_RECONNECT` | `0`: no Ctrl-L after reconnecting; `1`: a Ctrl-L even if the configuration (global or the alias's) turns it off |
 | `ACS_KNOCK` | a knock for this run, as `--knock` takes it (`7000,8000:udp,9000/wait=0.5s`, or `none`); `--knock` wins |
 | `ACS_PERSIST` | `1`: never give up on a lost host (as `--persist`); `0`: give up as by default, whatever the configuration says |
+| `ACS_TITLE_PREFIX` | a window-title prefix for this run, as `title_prefix` takes it (`"{alias}: "`), or `none`; over the configuration |
 | `ACS_SSH` | ssh program (default `ssh`; also `--ssh`) |
 | `ACS_SOCKET_DIR` | remote socket directory (default `/tmp/acs-<uid>`); a relative path is taken from the remote login directory, normally home |
 | `ACS_CONTROL_DIR` | local directory for acs's own ssh control sockets (default `/tmp/acs-mux-<uid>`, made `0700`) |
