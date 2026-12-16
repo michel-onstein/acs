@@ -343,7 +343,10 @@ they are, so the master's decoder never sees a frame without its head. `acs _pro
 --list` enumerates `<dir>/*.sock`, sends each master `STATUS`, and prints name,
 attached/detached, whether the command runs on pipes (§5.5), the client
 identity attached (or last attached), created-at,
-idle time, child command, and size. Sockets that
+idle time, child command, and size. Idle time is how long since someone
+last typed into the session: the command's output does not count, nor
+does an attach, so a detached session whose program keeps redrawing (an
+agent's TUI, `top`) shows how long it has been unattended, not `0s`. Sockets that
 refuse connections are reported stale and removed — no `ps` parsing.
 If the directory cannot be read, an `ERROR` ends the list, and `acs list`
 reports that host as failed rather than as having no sessions.
