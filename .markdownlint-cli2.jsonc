@@ -23,5 +23,5 @@
   // writes into itself — so a local run counts the files CI's clean checkout does (m1-16tm).
   "gitignore": true,
   "globs": ["**/*.md"],
-  "ignores": [".claude/**", "node_modules/**", "build/**"]
+  "ignores": [".claude/**", ".serena/**", "node_modules/**", "build/**"]
 }
