@@ -2,7 +2,7 @@
 //! (docs/VERSIONING.md, "Binaries"):
 //!
 //! - `acs-<version>-<target>.tar.gz` per target, holding
-//!   `acs-<version>-<target>/acs` and the README;
+//!   `acs-<version>-<target>/acs`, the README and the LICENSE;
 //! - `SHA256SUMS` over the archives;
 //! - `install.sh`, the one-line installer (`--installer`), carrying this
 //!   build's releases URL and release key (acs-x57);
@@ -214,12 +214,25 @@ fn tar_gz(archive: &Path, stage: &Path, name: &str) -> Result<(), String> {
         .arg(name))
 }
 
+/// Copy the README and the LICENSE, where given, into an archive's
+/// directory as `README.md` and `LICENSE`. The MIT licence asks for its
+/// notice to go with every copy, and an archive is one (acs-7bv1).
+fn stage_docs(dir: &Path, readme: Option<&Path>, license: Option<&Path>) -> Result<(), String> {
+    for (src, name) in [(readme, "README.md"), (license, "LICENSE")] {
+        if let Some(src) = src {
+            std::fs::copy(src, dir.join(name)).map_err(|e| format!("{}: {e}", src.display()))?;
+        }
+    }
+    Ok(())
+}
+
 /// Build the assets from `dist` into `out`; returns the files written.
 pub fn package(
     dist: &Path,
     version: &str,
     out: &Path,
     readme: Option<&Path>,
+    license: Option<&Path>,
     installer: Option<&Path>,
     changes: &str,
 ) -> Result<Vec<PathBuf>, String> {
@@ -251,9 +264,7 @@ pub fn package(
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(dir.join("acs"), std::fs::Permissions::from_mode(0o755))
             .map_err(|e| e.to_string())?;
-        if let Some(r) = readme {
-            std::fs::copy(r, dir.join("README.md")).map_err(|e| e.to_string())?;
-        }
+        stage_docs(&dir, readme, license)?;
         let file = format!("{name}.tar.gz");
         let archive = out.join(&file);
         tar_gz(&archive, &stage, &name)?;
@@ -297,6 +308,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
     let mut version = None;
     let mut out = None;
     let mut readme = None;
+    let mut license = None;
     let mut installer = None;
     let mut changes = String::new();
     let mut it = args.iter();
@@ -307,6 +319,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
             "--version" => version = Some(val()?.trim_start_matches('v').to_string()),
             "--out" => out = Some(PathBuf::from(val()?)),
             "--readme" => readme = Some(PathBuf::from(val()?)),
+            "--license" => license = Some(PathBuf::from(val()?)),
             "--installer" => installer = Some(PathBuf::from(val()?)),
             "--changes" => {
                 let p = val()?;
@@ -317,13 +330,14 @@ pub fn main(args: &[String]) -> Result<(), String> {
     }
     let (dist, version, out) = match (dist, version, out) {
         (Some(d), Some(v), Some(o)) => (d, v, o),
-        _ => return Err("usage: cargo xtask package --dist DIR --version X.Y.Z --out DIR [--readme FILE] [--installer FILE] [--changes FILE]".into()),
+        _ => return Err("usage: cargo xtask package --dist DIR --version X.Y.Z --out DIR [--readme FILE] [--license FILE] [--installer FILE] [--changes FILE]".into()),
     };
     for f in package(
         &dist,
         &version,
         &out,
         readme.as_deref(),
+        license.as_deref(),
         installer.as_deref(),
         &changes,
     )? {
@@ -563,6 +577,48 @@ mod tests {
             assert!(why.contains("line break"), "{bad:?}: {why}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// acs-7bv1: every archive carries the LICENSE beside the README, and
+    /// neither when none was given.
+    #[test]
+    fn the_readme_and_the_license_are_staged_into_the_archive() {
+        let dir = std::env::temp_dir().join(format!("acs-7bv1-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let pkg = dir.join("acs-0.0.0-x");
+        std::fs::create_dir_all(&pkg).unwrap();
+        let (readme, license) = (dir.join("README.md"), dir.join("LICENSE"));
+        std::fs::write(&readme, "readme").unwrap();
+        std::fs::write(&license, "MIT License").unwrap();
+        stage_docs(&pkg, Some(&readme), Some(&license)).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(pkg.join("README.md")).unwrap(),
+            "readme"
+        );
+        assert_eq!(
+            std::fs::read_to_string(pkg.join("LICENSE")).unwrap(),
+            "MIT License"
+        );
+
+        let bare = dir.join("bare");
+        std::fs::create_dir_all(&bare).unwrap();
+        stage_docs(&bare, None, None).unwrap();
+        assert_eq!(std::fs::read_dir(&bare).unwrap().count(), 0);
+
+        let why = stage_docs(&bare, None, Some(&dir.join("missing"))).unwrap_err();
+        assert!(why.contains("missing"), "{why}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The repository's LICENSE is the MIT licence Cargo.toml declares.
+    #[test]
+    fn the_repository_license_is_mit() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let text = std::fs::read_to_string(root.join("LICENSE")).unwrap();
+        assert!(text.starts_with("MIT License\n"), "{text}");
+        assert!(text.contains("Copyright (c) 2026 Q-Jam B.V."), "{text}");
+        let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+        assert!(manifest.contains("license = \"MIT\""));
     }
 
     /// A staged file carrying an xattr must not put `LIBARCHIVE.xattr` pax

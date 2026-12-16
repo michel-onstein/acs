@@ -931,3 +931,8 @@ usage error without `--no-build`.
 
 Results of the checks that need a real terminal are in
 [docs/VERIFICATION.md](docs/VERIFICATION.md).
+
+## License
+
+acs is released under the [MIT License](LICENSE), copyright Q-Jam B.V. Every
+release archive carries the LICENSE beside the binary and the README.

@@ -106,7 +106,7 @@ pub fn render_with(version: &str, sums: &str, releases: &str) -> Result<String, 
         }
         f.push_str("  end\n");
     }
-    // The archive holds acs-<version>-<target>/{acs,README.md}; brew unpacks
+    // The archive holds acs-<version>-<target>/{acs,README.md,LICENSE}; brew unpacks
     // into that directory. `acs upgrade` defers to brew for a Cellar path.
     // `acscp` is the same binary by a second name (ACSCP_DESIGN §9): a
     // relative link beside it, so the keg carries one file.
