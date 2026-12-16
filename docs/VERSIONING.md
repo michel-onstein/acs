@@ -196,7 +196,7 @@ Every release is published on
 - `acs-<version>-<target>.tar.gz` for `aarch64-apple-darwin`,
   `x86_64-apple-darwin`, `x86_64-unknown-linux-musl` and
   `aarch64-unknown-linux-musl` — the complete builds, each holding
-  `acs-<version>-<target>/acs` and the README;
+  `acs-<version>-<target>/acs`, the README and the LICENSE;
 - `SHA256SUMS` over the archives;
 - `install.sh`, the one-line installer (`scripts/install.sh` at the tag, with
   this build's releases URL and release key substituted in — "The packaged

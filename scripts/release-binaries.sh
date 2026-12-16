@@ -53,7 +53,7 @@ scripts/release-changes.sh "$tag" > "$work/changes.md"
 
 echo "== packaging"
 cargo xtask package --dist "$work/dist" --version "$version" --out "$work/assets" \
-    --readme "$work/src/README.md" --installer "$work/src/scripts/install.sh" \
+    --readme "$work/src/README.md" --license "$work/src/LICENSE" --installer "$work/src/scripts/install.sh" \
     --changes "$work/changes.md" >/dev/null
 cargo xtask formula --version "$version" --sums "$work/assets/SHA256SUMS" --out "$work/acs.rb"
 
