@@ -175,6 +175,9 @@ struct Piped {
     stdin: Option<std::process::ChildStdin>,
     out: Arc<Mutex<Vec<u8>>>,
     err: Arc<Mutex<Vec<u8>>>,
+    /// The remote's master log, shown when acs does not exit: empty unless
+    /// the test asked for it ([`Remote::log_master`]).
+    master_log: std::path::PathBuf,
 }
 
 impl Piped {
@@ -209,6 +212,7 @@ impl Piped {
             child,
             out,
             err,
+            master_log: remote.master_log_file(),
         }
     }
 
@@ -258,8 +262,9 @@ impl Piped {
             }
             assert!(
                 std::time::Instant::now() < deadline,
-                "acs did not exit; stderr: {}",
-                self.stderr()
+                "acs did not exit; stderr: {}\nmaster log:\n{}",
+                self.stderr(),
+                std::fs::read_to_string(&self.master_log).unwrap_or_default()
             );
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
@@ -412,11 +417,37 @@ fn a_terminal_cannot_attach_a_piped_commands_session() {
 /// Ctrl-C on a piped acs ends the command on the host, as killing ssh
 /// does, rather than leaving it running for a client that is not coming
 /// back; acs leaves with its status (SIGHUP, so 129).
+///
+/// acs-c5gp: this once failed about one run in four under
+/// `scripts/verify.sh` on macOS — acs not exiting within 30 s, stderr
+/// empty — and could not be reproduced afterwards in over 200 runs alone,
+/// side by side and under load. The client runs with `-v` and the master
+/// logs, so a failure shows which hop the KILL stopped at.
 #[test]
 fn a_signal_to_a_piped_acs_ends_the_command() {
     let remote = Remote::installed();
-    let mut p = Piped::start(&remote, &["devbox", "--", "echo up; sleep 60"]);
+    remote.log_master();
+    let mut p = Piped::start(&remote, &["-v", "devbox", "--", "echo up; sleep 60"]);
     p.wait_stdout(b"up\n");
+    acs::sys::kill(p.child.id() as i32, libc::SIGINT).unwrap();
+    assert_eq!(p.wait(), 129, "{}", p.stderr());
+    wait_until(
+        T,
+        || !remote.session_exists("1"),
+        || "the session ends with the command",
+    );
+}
+
+/// A signal that arrives while the link is down still ends the command:
+/// the client keeps it and sends the KILL on the next link's WELCOME
+/// (DESIGN §5.5), rather than leaving with the command still running.
+#[test]
+fn a_signal_while_the_link_is_down_ends_the_command_after_the_redial() {
+    let remote = Remote::installed();
+    remote.log_master();
+    let mut p = Piped::start(&remote, &["-v", "devbox", "--", "echo up; sleep 60"]);
+    p.wait_stdout(b"up\n");
+    remote.cut_link();
     acs::sys::kill(p.child.id() as i32, libc::SIGINT).unwrap();
     assert_eq!(p.wait(), 129, "{}", p.stderr());
     wait_until(
@@ -431,6 +462,7 @@ fn a_signal_to_a_piped_acs_ends_the_command() {
 #[test]
 fn a_closed_stdout_ends_the_command() {
     let remote = Remote::installed();
+    remote.log_master();
     let mut child = acs_cmd()
         .args([
             "--transport-cmd",
@@ -453,7 +485,12 @@ fn a_closed_stdout_ends_the_command() {
     wait_until(
         T,
         || !remote.session_exists("1"),
-        || "the session ends with the command",
+        || {
+            format!(
+                "the session ends with the command; master log:\n{}",
+                remote.master_log()
+            )
+        },
     );
 }
 
