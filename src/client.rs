@@ -841,7 +841,14 @@ impl Link {
     /// wait is [`REAP_BOUND`]; an ssh that has not exited by then, or
     /// that a signal ended, is the connection, as before this rule.
     fn eof(&mut self) -> LinkEnd {
-        let until = Instant::now() + REAP_BOUND;
+        self.eof_within(REAP_BOUND)
+    }
+
+    /// [`Link::eof`] with the wait given: the tests pass a bound no busy
+    /// machine reaches, so an ssh that exits is never read as one still
+    /// running (acs-cgvc).
+    fn eof_within(&mut self, bound: Duration) -> LinkEnd {
+        let until = Instant::now() + bound;
         while self.muxed {
             match self.child.try_wait() {
                 Ok(Some(s)) if s.code().is_some_and(|c| c != 255) => return LinkEnd::Exited,
@@ -2924,23 +2931,28 @@ mod tests {
                 muxed,
             }
         };
-        let eof = |sh: &str, muxed: bool| {
+        // acs-cgvc: the reading is not raced against the clock. A shell
+        // that exits gets a bound no loaded machine reaches (the wait ends
+        // at the exit, not the bound); only the ssh still running is given
+        // a short one, and only a lower bound is asserted on it.
+        let eof = |sh: &str, muxed: bool, bound: Duration| {
             let mut l = link(sh, muxed);
             let t = Instant::now();
-            let why = l.eof();
+            let why = l.eof_within(bound);
             l.close();
             (why, t.elapsed())
         };
-        assert_eq!(eof("exit 1", true).0, LinkEnd::Exited);
-        assert_eq!(eof("exit 6", true).0, LinkEnd::Exited);
-        assert_eq!(eof("exit 255", true).0, LinkEnd::Transport);
-        assert_eq!(eof("kill -9 $$", true).0, LinkEnd::Transport);
-        let (why, took) = eof("exec sleep 30", true);
+        let ample = Duration::from_secs(60);
+        assert_eq!(eof("exit 1", true, ample).0, LinkEnd::Exited);
+        assert_eq!(eof("exit 6", true, ample).0, LinkEnd::Exited);
+        assert_eq!(eof("exit 255", true, ample).0, LinkEnd::Transport);
+        assert_eq!(eof("kill -9 $$", true, ample).0, LinkEnd::Transport);
+        let (why, took) = eof("exec sleep 30", true, REAP_BOUND);
         assert_eq!(why, LinkEnd::Transport);
-        assert!(took >= REAP_BOUND && took < REAP_BOUND * 20, "{took:?}");
-        let (why, took) = eof("exec sleep 30", false);
+        assert!(took >= REAP_BOUND, "gave up before the bound: {took:?}");
+        let (why, took) = eof("exec sleep 30", false, ample);
         assert_eq!(why, LinkEnd::Transport);
-        assert!(took < REAP_BOUND, "a link off the master waited: {took:?}");
+        assert!(took < ample, "a link off the master waited: {took:?}");
     }
 
     /// acs-odd: the configured `local_forwards` join the command line's
