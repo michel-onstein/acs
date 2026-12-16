@@ -1545,3 +1545,49 @@ fn a_piped_resume_of_an_ended_session_is_no_session_even_under_a_reused_name() {
     // The later session's own client was not taken over.
     assert!(later.recv_control(Duration::from_millis(300)).is_none());
 }
+
+/// IDLE counts only typing: a command that keeps printing — an agent's TUI
+/// redrawing in a detached session — and a client attaching leave it
+/// running, so a session nobody types into never reads as in use; a
+/// keystroke resets it. Regression: output reset it, and detached sessions
+/// running an agent showed `0s` in the menu as if someone were there.
+#[test]
+fn idle_counts_only_typing() {
+    let t = TempDir::new();
+    let (mut c, w) = start(
+        t.path(),
+        "busy",
+        &[&sh_c("while :; do echo tick; sleep 0.1; done")],
+        "me@here",
+    );
+    c.wait_output("tick", T);
+    drop(c);
+    let status = || acs::testutil::session_status(&sock(t.path(), "busy")).unwrap();
+    wait_until(
+        T,
+        || status().idle_secs >= 2,
+        || {
+            format!(
+                "idle stayed at {}s while only output came",
+                status().idle_secs
+            )
+        },
+    );
+    assert!(!status().attached);
+
+    let (mut c, m) = attach(t.path(), "busy", "me@here", None);
+    assert!(matches!(m, Msg::Welcome(_)), "{m:?}");
+    let s = status();
+    assert!(s.attached);
+    assert!(s.idle_secs >= 2, "an attach reset idle to {}s", s.idle_secs);
+
+    c.send(&Msg::Input {
+        seq: w.input_seq,
+        bytes: b"x".to_vec(),
+    });
+    wait_until(
+        T,
+        || status().idle_secs == 0,
+        || format!("typing left idle at {}s", status().idle_secs),
+    );
+}

@@ -391,7 +391,12 @@ struct Master {
     creator: String,
     last_identity: String,
     size: WinSize,
-    last_activity: Instant,
+    /// When someone last typed into the session (since it started): what
+    /// `acs list` shows as IDLE. Only keyboard input counts — not the
+    /// command's output, which a TUI such as an agent's never stops
+    /// redrawing, and not an attach — so a detached session reads as
+    /// unattended rather than in use.
+    last_input: Instant,
     kill_deadline: Option<Instant>,
     next_rebind: Instant,
     next_touch: Instant,
@@ -563,7 +568,7 @@ impl Master {
             creator: String::new(),
             last_identity: String::new(),
             size: WinSize::default(),
-            last_activity: Instant::now(),
+            last_input: Instant::now(),
             kill_deadline: None,
             next_rebind: Instant::now() + rebind_every(),
             next_touch: Instant::now() + TOUCH_EVERY,
@@ -999,7 +1004,7 @@ impl Master {
                 };
                 if !new.is_empty() {
                     self.pty_in.extend_from_slice(new);
-                    self.last_activity = Instant::now();
+                    self.last_input = Instant::now();
                 }
                 // No ACK here: it goes out once the bytes have reached the
                 // pty, since DESIGN §5.2 lets the client forget what is
@@ -1189,7 +1194,6 @@ impl Master {
         }));
         self.trail(if created { "create" } else { "attach" }, &h.identity);
         self.last_identity = h.identity;
-        self.last_activity = Instant::now();
         // Fresh or gap: the client cleared its screen, so force a redraw
         // even when the size did not change (dtach's -r winch).
         let redraw = !created && kind != AttachKind::Resumed;
@@ -1363,7 +1367,6 @@ impl Master {
             Ok(0) => ch.pty_open = false,
             Ok(n) => {
                 self.ring.push(&buf[..n]);
-                self.last_activity = Instant::now();
             }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
             // Linux reports EIO once every slave descriptor is closed.
@@ -1445,7 +1448,6 @@ impl Master {
                     buf[0] = *tag;
                     buf[1..3].copy_from_slice(&(n as u16).to_be_bytes());
                     self.ring.push(&buf[..3 + n]);
-                    self.last_activity = Instant::now();
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
                 _ => {
@@ -1643,7 +1645,7 @@ impl Master {
                 .unwrap_or_else(|| self.last_identity.clone()),
             creator: self.creator.clone(),
             created_at: self.created_at,
-            idle_secs: self.last_activity.elapsed().as_secs(),
+            idle_secs: self.last_input.elapsed().as_secs(),
             command: self
                 .child
                 .as_ref()

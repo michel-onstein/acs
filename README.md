@@ -182,6 +182,10 @@ acs: detached sessions on devbox
 1-9, or ↑↓ jk and Enter: attach   .: all   x: end   n: new   Esc: leave
 ```
 
+IDLE is the time since someone last typed into the session. The command's
+own output does not reset it, so a detached session still running a
+program that redraws all the time shows how long it has been left alone.
+
 | Key | Effect |
 | --- | --- |
 | `1`–`9` | attach that session (more than nine: the rest by cursor) |

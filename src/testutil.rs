@@ -190,6 +190,11 @@ pub fn end_sessions_under(root: &Path) {
 
 /// The pid of the master behind a session socket, asked via STATUS.
 pub fn session_pid(sock: &Path) -> std::io::Result<u32> {
+    session_status(sock).map(|info| info.pid)
+}
+
+/// The STATUS of the master behind a session socket.
+pub fn session_status(sock: &Path) -> std::io::Result<crate::proto::StatusInfo> {
     use std::io::{Read, Write};
     let mut s = std::os::unix::net::UnixStream::connect(sock)?;
     s.set_read_timeout(Some(std::time::Duration::from_secs(1)))?;
@@ -198,7 +203,7 @@ pub fn session_pid(sock: &Path) -> std::io::Result<u32> {
     let mut buf = [0u8; 4096];
     loop {
         if let Ok(Some(crate::proto::Msg::StatusReply(info))) = dec.next_msg() {
-            return Ok(info.pid);
+            return Ok(info);
         }
         let n = s.read(&mut buf)?;
         if n == 0 {
