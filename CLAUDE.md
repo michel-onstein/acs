@@ -74,6 +74,7 @@ keeps it in step. Fix it there first.
 | [DESIGN.md](docs/DESIGN.md) | Architecture, protocol, command mode, remote install | Built |
 | [ACSCP_DESIGN.md](docs/ACSCP_DESIGN.md) | acscp / `acs cp`: scp-style copies over acs's dial, resume, relay, wildcards (epic acs-hofu) | Built; by-hand checks pass |
 | [KNOCK_DESIGN.md](docs/KNOCK_DESIGN.md) | Port knocking (knockd) before every dial that opens a connection: sequence, timing, proxies, configuration (epic acs-8l1v) | Built; checked against a real knockd on Linux |
+| [media/logo/](media/logo/README.md) | The ACS logo (Prompt, `>acs.`) in the Q-Jam house style: mark, lockup, colourways, favicon, exports; round-1 proposals | Current |
 | [VERSIONING.md](docs/VERSIONING.md) | Automatic semantic versioning, the size check before a tag, release tags (bare from 0.19.0), release binaries on GitHub, the Homebrew tap, what a fork must point at itself | Built |
 | [bugs/](docs/project_notes/bugs/) | Bug log: one file per bug, each with its regression test | Current |
 | [work_log/](docs/project_notes/work_log/) | What landed when: one file per landed change | Current |
