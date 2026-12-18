@@ -40,13 +40,16 @@ pub(crate) enum Failure {
     BadReply(String),
     /// A knock that cannot work as configured (KNOCK_DESIGN §5, §8).
     Refused(String),
+    /// acs could not be installed for the session menu (DESIGN §8.1): what
+    /// to say, and the exit status, as the session's own dial gives them.
+    Install(String, u8),
 }
 
 impl Failure {
     /// What to tell the user about `host`.
     pub(crate) fn message(&self, host: &str) -> String {
         match self {
-            Failure::Unreachable(e) | Failure::Refused(e) => e.clone(),
+            Failure::Unreachable(e) | Failure::Refused(e) | Failure::Install(e, _) => e.clone(),
             Failure::BadReply(e) => format!("bad reply from {host}: {e}"),
         }
     }
@@ -56,6 +59,7 @@ impl Failure {
         match self {
             Failure::Unreachable(_) => code::UNREACHABLE,
             Failure::BadReply(_) | Failure::Refused(_) => code::ERROR,
+            Failure::Install(_, c) => *c,
         }
     }
 
@@ -120,7 +124,7 @@ pub fn run_all(args: &ClientArgs) -> ExitCode {
             }
             Ok(Some(sessions)) => listed.push((alias, sessions)),
             Ok(None) => quiet.push_str(&format!("{}\n", not_installed(alias))),
-            Err(Failure::Unreachable(e) | Failure::Refused(e)) => {
+            Err(Failure::Unreachable(e) | Failure::Refused(e) | Failure::Install(e, _)) => {
                 failed.push(format!("acs: {alias}: {e}"))
             }
             Err(Failure::BadReply(e)) => failed.push(format!("acs: bad reply from {alias}: {e}")),

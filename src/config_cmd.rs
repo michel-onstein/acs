@@ -528,10 +528,7 @@ fn edit_file(cmd: &Cmd, target: &Path, files: &[PathBuf]) -> Result<String, Erro
         .iter()
         .position(|f| f == target)
         .expect("the target is one of the files");
-    let mut doc = match std::mem::replace(&mut docs[at], Ok(None)) {
-        Ok(d) => d.unwrap_or_else(empty_doc),
-        Err(e) => return Err(e.into()),
-    };
+    let mut doc = std::mem::replace(&mut docs[at], Ok(None))?.unwrap_or_else(empty_doc);
     // The other files only inform: a broken one is left alone.
     let theirs: Vec<Option<&Document>> = docs
         .iter()
