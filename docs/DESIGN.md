@@ -445,7 +445,8 @@ the session, where a separate `_proxy --list` side call used to cost a second
   It costs no round trip after the list (acs-xvg): the `HELLO` for it went
   ahead with the dial, and `_proxy --pick --eager` attached it on finding
   nothing detached (§4.3), so the list and the `WELCOME` arrive together.
-  A host without acs has no sessions; the attach installs it (§8).
+  A host without acs of the client's version has it installed on the pick
+  connection first (§8), and the list follows.
 - **Some detached**: a menu (`menu.rs`, a pure state machine from keys to
   choices; `pick.rs` drives it), drawn on the **alternate screen** so that
   leaving it — by any way, including a fatal signal or a panic, through
@@ -502,10 +503,19 @@ the session, where a separate `_proxy --list` side call used to cost a second
 - A host that cannot be reached, or answers the list with garbage, fails as
   `acs list <host>` does (255, or 1), with the same message. The first
   connection's deadlines (§5.3) apply: to its marker, then to each list.
-- A host **without acs** answers the pick call with `ACS-NEED`, as any
-  call: the client closes it and attaches `main` (or the default name) by
-  the ordinary session call, which installs acs first (§8). A fresh host
-  has no sessions to pick from.
+- A host **without acs of the client's version** answers the pick call
+  with `ACS-NEED`, as any call, and acs is installed **on that same
+  connection** (acs-6k2, §8.1): the `HELLO` that went ahead is sent again
+  after the install, and the list and the menu follow as on any host.
+  Such a host is not necessarily fresh: the socket directory is the
+  user's, not the version's, so sessions an older acs left — a client
+  upgraded since, or the same user coming in from another machine after
+  the first one died — are listed and offered like any other. The pick
+  once left the install to the session call, which attached `main` by
+  name, and a session detached under that name came up with no menu at
+  all. `install_on_remote: false` fails the pick as it fails a session
+  call (§7.2). Ending a session from the every-host menu never installs:
+  a host without acs has nothing to end.
 - A session picked from the menu is attached with `attach-or-create`: if
   it ended in the meantime, the client says `new session '…'` as it would
   for a typo.

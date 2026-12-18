@@ -476,3 +476,58 @@ fn acs_list_of_one_host_in_a_terminal_is_its_menu_even_with_nothing_detached() {
         "no sessions on devbox\n"
     );
 }
+
+/// A host where `main`, run by an acs that is no longer there, is
+/// detached, and a client that can install acs on it (a payload install,
+/// which every build host can make, unlike a self-copy).
+fn main_left_by_another_acs() -> (Remote, std::path::PathBuf) {
+    let remote = Remote::installed();
+    detached(&remote, "main");
+    // The master runs on; the host just has no acs of this version now.
+    std::fs::remove_file(remote.installed_binary(acs::VERSION)).unwrap();
+    remote.fake_uname("Linux", "x86_64");
+    let (client, _, _) = complete_client(remote.root.path(), "x86_64-unknown-linux-musl");
+    (remote, client)
+}
+
+/// The host's acs is not this client's version — a newer client, or the
+/// same user coming in from another machine — but a session it ran is
+/// still there, detached: say the one an origin that died was attached to,
+/// whose link the master has since given up on. The pick used to leave the
+/// install to the attach, which then took the default session by name, so
+/// `main` came up with no menu at all. Now the install happens on the
+/// pick's own connection and the menu follows it.
+#[test]
+fn a_session_left_by_another_acs_version_is_offered_after_the_install() {
+    let (remote, client) = main_left_by_another_acs();
+    let before = remote.connections();
+    let mut c = Client::start_exe(&client, &remote, &["devbox"], &[]);
+    c.wait_for(&format!("installed acs {} on devbox", acs::VERSION), T);
+    menu_up(&mut c);
+    c.wait_for("1  main  detached", T);
+    assert_eq!(
+        remote.connections(),
+        before + 1,
+        "the install and the menu take the one connection"
+    );
+    c.send(b"1");
+    attached_to(&mut c, "main");
+}
+
+/// `acs list <host>` in a terminal, too: the install, then the menu, and
+/// never the default session attached in its place.
+#[test]
+fn acs_list_of_one_host_installs_and_then_shows_its_menu() {
+    let (remote, client) = main_left_by_another_acs();
+    let t = remote.transport();
+    let mut c = Client::spawn(&client, &["list", "--transport-cmd", &t, "devbox"], &[]);
+    c.wait_for(&format!("installed acs {} on devbox", acs::VERSION), T);
+    c.wait_for("\x1b[?1049h", T);
+    c.wait_for("1  main  detached", T);
+    c.send(b"\x1b");
+    assert_eq!(c.wait(T), 0);
+    assert!(
+        remote.session_exists("main"),
+        "leaving the menu leaves main"
+    );
+}

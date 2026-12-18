@@ -37,8 +37,11 @@ const STDOUT: RawFd = 1;
 /// set for a takeover they confirmed), or to a new session. `Ok(Some)` is
 /// the connection to attach over — the one the list came on, so the list
 /// and the attach reach the same machine with one ssh call; `Ok(None)`
-/// leaves the attach to dial its own (no terminal for a menu, acs not yet
-/// installed there, or the connection lost while the menu was up). `Err` is
+/// leaves the attach to dial its own (no terminal for a menu, or the
+/// connection lost while the menu was up). A host without acs of our
+/// version has it installed over the same connection first, and its
+/// sessions — those of an older acs included — are offered as on any other
+/// host, never attached by name unasked. `Err` is
 /// the exit status when the user left the menu or the host could not be
 /// asked. `always` shows the menu even with nothing detached
 /// (`acs list <host>`). `timing` is the first connection's clock;
@@ -69,16 +72,13 @@ pub fn choose(
     // whatever is there.
     let ahead = (!always).then(|| client::pick_hello(args, &default));
     let greeted = ahead.as_ref().map(|h| h.size);
-    let (mut pick, sessions) =
-        match open_pick(args, Call::Session, timeout, timing, ahead, netwatch).map_err(fail)? {
-            Some(p) => p,
-            // acs is not installed there yet: the attach installs it, and
-            // there is nothing to pick.
-            None => {
-                args.target = new_session(&[], &default);
-                return Ok(None);
-            }
-        };
+    // Installing, the pick always comes back with the host's list: an
+    // `ACS-NEED` installs acs and the list follows on the same connection.
+    let Some((mut pick, sessions)) =
+        open_pick(args, Call::Session, timeout, timing, ahead, netwatch, true).map_err(fail)?
+    else {
+        unreachable!("an installing pick reports no host as without acs");
+    };
     if !always && !sessions.iter().any(StatusInfo::offered) {
         // The proxy has attached the HELLO that went ahead, named as
         // `new_session` names it here (`_proxy --pick --eager`).
@@ -117,9 +117,14 @@ pub fn choose(
 }
 
 /// Dial `_proxy --pick` and read its first list: `Ok(None)` if acs of our
-/// version is not installed there. `timing` is told when the list is in.
-/// `ahead` is the HELLO to send with the dial, for `--eager` (acs-xvg).
-/// `netwatch` is watched while the dial waits (acs-xo1).
+/// version is not installed there and `install` is off. With `install` an
+/// `ACS-NEED` installs acs over the same connection, as the session's dial
+/// does (acs-6k2), and the list follows: before, the pick left the install
+/// to the attach, which then took the default session by name and the menu
+/// never came up, even for a session left detached by an older acs.
+/// `timing` is told when the list is in. `ahead` is the HELLO to send with
+/// the dial, for `--eager` (acs-xvg). `netwatch` is watched while the dial
+/// waits (acs-xo1).
 fn open_pick(
     args: &ClientArgs,
     call: Call,
@@ -127,6 +132,7 @@ fn open_pick(
     timing: &mut Timing,
     ahead: Option<proto::Hello>,
     netwatch: Option<&crate::netwatch::NetWatch>,
+    install: bool,
 ) -> Result<Option<(Pick, Vec<StatusInfo>)>, Failure> {
     // `_proxy --pick` sends the list before it reads anything. Plain
     // `acs <host>` sends the HELLO of the session it would make with
@@ -138,13 +144,19 @@ fn open_pick(
         Some(_) => &["_proxy", "--pick", "--eager"],
         None => &["_proxy", "--pick"],
     };
-    let remote = ssh::remote_acs(crate::VERSION, proxy_args);
+    let (remote, sync) = match install {
+        true => client::remote_command(&args.conn, proxy_args),
+        false => (ssh::remote_acs(crate::VERSION, proxy_args), None),
+    };
     let first = ahead.map(|h| Msg::Hello(h).to_bytes()).unwrap_or_default();
+    // The proxy an install execs needs the HELLO again: the prelude read
+    // past the one that went ahead with the dial.
+    let again = sync.as_ref().map(|_| first.clone()).unwrap_or_default();
     let (mut link, marker) = client::dial_watching(
         &args.conn, call, &remote, timeout, timing, first, netwatch, None,
     )
     .map_err(Failure::dial)?;
-    let owed = link.take_pending();
+    let mut owed = link.take_pending();
     let rest = match marker {
         Marker::Ready { proto: p, rest } if p == proto::PROTO_VERSION => rest,
         Marker::Ready { proto: p, .. } => {
@@ -154,9 +166,21 @@ fn open_pick(
                 proto::PROTO_VERSION
             )));
         }
-        Marker::Need { .. } => {
+        Marker::Need { .. } if !install => {
             link.close();
             return Ok(None);
+        }
+        need @ Marker::Need { .. } => {
+            // `again` carries the whole HELLO: what the first write still
+            // owed is moot, and would land as a second, broken one.
+            owed.clear();
+            match client::ready_or_install(&args.conn, link, need, sync, &again, timing) {
+                Ok((l, rest)) => {
+                    link = l;
+                    rest
+                }
+                Err((message, code)) => return Err(Failure::Install(message, code)),
+            }
         }
     };
     let mut dec = Decoder::new();
@@ -552,6 +576,7 @@ fn end_on(args: &ClientArgs, alias: &str, menu: &mut Menu, h: usize, session: &s
             &mut Timing::off(),
             None,
             None,
+            false,
         ) {
             Ok(Some((mut pick, _))) => {
                 let note = match pick.end(session) {
