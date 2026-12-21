@@ -7,7 +7,9 @@ reporting, OSC 52 copy, hyperlinks and keyboard protocols work exactly as over
 plain `ssh -t`. One binary is both the local client and the remote session
 holder; it installs itself on the remote the first time you connect.
 
-The design is in [docs/DESIGN.md](docs/DESIGN.md).
+The design is in [docs/DESIGN.md](docs/DESIGN.md). acs is made by
+[Q-Jam](https://q-jam.net); its project page is
+[q-jam.net/projects/acs](https://q-jam.net/projects/acs/).
 
 ## Install
 
@@ -939,5 +941,5 @@ Results of the checks that need a real terminal are in
 
 ## License
 
-acs is released under the [MIT License](LICENSE), copyright Q-Jam B.V. Every
+acs is released under the [MIT License](LICENSE), copyright [Q-Jam B.V.](https://q-jam.net). Every
 release archive carries the LICENSE beside the binary and the README.

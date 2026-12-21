@@ -5,6 +5,7 @@ edition = "2021"
 rust-version = "1.80"
 description = "Persistent, reconnecting remote shells over ssh with an unfiltered terminal stream"
 license = "MIT"
+homepage = "https://q-jam.net/projects/acs/"
 publish = false
 
 [[bin]]

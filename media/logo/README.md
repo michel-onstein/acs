@@ -6,7 +6,7 @@
 The mark is a shell prompt, `>`, whose cursor is a signal-teal node sitting
 on the line it is typed on. The logo is the prompt with `acs` typed after it
 and the cursor at the end: `>acs.` with the dot in teal. It is drawn in the
-house style of the Q-Jam logo (qjam/media, `brand/logo/`): monoline strokes
+house style of the [Q-Jam](https://q-jam.net) logo (qjam/media, `brand/logo/`): monoline strokes
 with round caps and joins, at the Q-Jam lettering's stroke weight and
 x-height, with one teal node as the only accent.
 
