@@ -66,5 +66,3 @@ Worktrees stay: reservations sit on top of the worktree rule, never instead of i
   the topic; Agent Mail has no push. People read the mail at `https://agentmail.internal.q-jam.nl/mail/`.
 - **Where the `mcp__agent-mail__*` tools are missing** (a profile with no `agent-mail` server, or the server down),
   carry on without them and say so in the PR; do not install or register the server from a pass.
-- **The trial counts in the work log**: each work-log file of a session that worked a bead ends with one
-  line, `Agent Mail: registered <yes|no: why>; <n> reservation conflicts.`
