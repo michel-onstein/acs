@@ -43,6 +43,12 @@ Worktrees stay: reservations sit on top of the worktree rule, never instead of i
   returns the inbox: read it, and answer what is addressed to you before starting. Pass the token as `sender_token`
   on every send, so the message shows as verified; never write it into a file or a PR. An `implement-beads` run
   registers once, in the session that drives the batch; its pass subagents do not register.
+- **Read the inbox again at every checkpoint**, not only at session start: before starting each bead, before
+  landing, after a reservation conflict, and before renewing a reservation (`fetch_inbox`). Agent Mail has no push:
+  a message waits until its recipient asks. Where the global inbox hook (`~/.claude/agent-mail-inbox-hook.py`) is
+  installed, it adds unread mail to the session's context as it arrives; answer it then, not at the next checkpoint.
+- **A request to release a reservation you hold is answered**: release it, or reply in its thread with when you
+  will. Silence leaves the asker waiting out the TTL.
 - **Before editing, reserve**: `file_reservation_paths(project_key=<key>, agent_name=<yours>, paths=[…],
   ttl_seconds=3600, exclusive=true, reason="<bead id>")`, the narrowest globs that cover the change. A conflict names
   the holder: message them in their bead's thread, or take another bead. Never edit through a conflict. Who holds a
