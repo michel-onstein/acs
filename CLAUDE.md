@@ -7,6 +7,17 @@ client and the remote session holder. Replaces the `dsh` shell function (`ssh` +
 
 Work is tracked as beads (`br`, prefix `acs`): start with `bv --robot-triage`.
 
+## Agent sessions
+
+How sessions navigate code (Serena) and coordinate with each other (Agent Mail) is in AGENTIC.md, shared with every
+repository and imported here:
+@AGENTIC.md
+
+- **The Agent Mail project key is `/michel-onstein/acs`.**
+- **This repository's own hot files**, reserved like the ones AGENTIC.md names: `.beads/issues.jsonl` (nearly every
+  pull request), `docs/DESIGN.md` (the central design doc), `README.md`, `Cargo.toml` with `Cargo.lock`, and
+  `docs/VERIFICATION.md`.
+
 ## Build and verify
 
 - `scripts/verify.sh` — fmt, clippy (`-D warnings`), tests, the size budget
@@ -71,6 +82,7 @@ keeps it in step. Fix it there first.
 | Doc | Description | Status |
 | --- | --- | --- |
 | [README.md](README.md) | Install, usage, command keys, environment | Current |
+| [AGENTIC.md](AGENTIC.md) | How agent sessions work together: Serena for code navigation, Agent Mail reservations and bead threads (shared from qjam/project-template) | Current |
 | [DESIGN.md](docs/DESIGN.md) | Architecture, protocol, command mode, remote install | Built |
 | [ACSCP_DESIGN.md](docs/ACSCP_DESIGN.md) | acscp / `acs cp`: scp-style copies over acs's dial, resume, relay, wildcards (epic acs-hofu) | Built; by-hand checks pass |
 | [KNOCK_DESIGN.md](docs/KNOCK_DESIGN.md) | Port knocking (knockd) before every dial that opens a connection: sequence, timing, proxies, configuration (epic acs-8l1v) | Built; checked against a real knockd on Linux |
