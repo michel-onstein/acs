@@ -9,6 +9,7 @@ Needs only Python. Run with:
 
 from __future__ import annotations
 
+import json
 import unittest
 from pathlib import Path
 
@@ -25,6 +26,24 @@ class RepoConventionTests(unittest.TestCase):
         own = (ROOT / ".serena" / ".gitignore").read_text().splitlines()
         self.assertIn("/cache", own)
         self.assertIn("/project.local.yml", own)
+
+    def test_claude_md_imports_agentic_md(self) -> None:
+        # AGENTIC.md is shared and synced; this repository's own facts for it live in CLAUDE.md, which loads it.
+        self.assertTrue((ROOT / "AGENTIC.md").is_file())
+        lines = (ROOT / "CLAUDE.md").read_text().splitlines()
+        self.assertIn("@AGENTIC.md", lines)
+        self.assertRegex("\n".join(lines), r"Agent Mail project key is `/[^/`]+/acs`")
+
+    def test_serena_is_registered_and_its_hooks_installed(self) -> None:
+        # AGENTIC.md tells every session to use Serena: the server and its hooks must be there for that to hold.
+        server = json.loads((ROOT / ".mcp.json").read_text())["mcpServers"]["serena"]
+        self.assertEqual(server["command"], "serena")
+        settings = json.loads((ROOT / ".claude" / "settings.json").read_text())
+        self.assertIn("serena", settings["enabledMcpjsonServers"])
+        for event, verb in (("SessionStart", "activate"), ("PreToolUse", "remind"), ("SessionEnd", "cleanup")):
+            commands = [hook["command"] for group in settings["hooks"][event] for hook in group["hooks"]]
+            with self.subTest(event=event):
+                self.assertTrue(any(f"serena-hooks {verb} " in command for command in commands), commands)
 
 
 if __name__ == "__main__":
