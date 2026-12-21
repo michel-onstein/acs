@@ -91,8 +91,13 @@ pub fn notes_with(
         n.push_str(changes.trim_end());
         n.push('\n');
     }
+    n.push_str(CREDIT);
     n
 }
+
+/// The line that ends every release's notes. It credits the maker, not the
+/// publisher, so unlike the install URLs a fork's notes keep it.
+pub const CREDIT: &str = "\n---\n\nacs is made by [Q-Jam](https://q-jam.net). Project page: [q-jam.net/projects/acs](https://q-jam.net/projects/acs/).\n";
 
 /// `scripts/install.sh` with this release's releases URL and release key
 /// substituted in, for the copy that ships as a release asset (acs-x57).
@@ -382,6 +387,22 @@ mod tests {
         assert!(n.contains("ACS_VERSION=1.2.3 sh"));
         assert!(n.contains("`brew install michel-onstein/acs/acs`"));
         assert!(!notes("1.2.3", &a, "  ").contains("## Changes"));
+    }
+
+    /// The notes end with a link to Q-Jam and the acs project page, after
+    /// the changes, whether or not there are any.
+    #[test]
+    fn the_notes_end_with_the_q_jam_credit() {
+        let a = vec![(
+            "aarch64-apple-darwin".to_string(),
+            "acs-1.2.3-aarch64-apple-darwin.tar.gz".to_string(),
+        )];
+        for changes in ["- feat: something\n", ""] {
+            let n = notes("1.2.3", &a, changes);
+            assert!(n.ends_with(CREDIT), "{n}");
+            assert!(n.contains("(https://q-jam.net)"), "{n}");
+            assert!(n.contains("(https://q-jam.net/projects/acs/)"), "{n}");
+        }
     }
 
     /// acs-x57: the notes send people at whatever this build publishes, so
