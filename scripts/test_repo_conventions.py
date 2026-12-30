@@ -40,10 +40,12 @@ class RepoConventionTests(unittest.TestCase):
         self.assertEqual(server["command"], "serena")
         settings = json.loads((ROOT / ".claude" / "settings.json").read_text())
         self.assertIn("serena", settings["enabledMcpjsonServers"])
-        for event, verb in (("SessionStart", "activate"), ("PreToolUse", "remind"), ("SessionEnd", "cleanup")):
+        for event, verb in (("SessionStart", "activate"), ("SessionEnd", "cleanup")):
             commands = [hook["command"] for group in settings["hooks"][event] for hook in group["hooks"]]
             with self.subTest(event=event):
                 self.assertTrue(any(f"serena-hooks {verb} " in command for command in commands), commands)
+        # `remind` counts any Bash command holding a grep, an output filter too, and denies the third in a row.
+        self.assertNotIn("serena-hooks remind", json.dumps(settings))
 
 
 if __name__ == "__main__":
