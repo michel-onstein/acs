@@ -22,8 +22,9 @@ key and its hot files — lives in the guidance file's "Agent sessions" section,
   with `isolation: "worktree"`, use it read-only for navigation and edit the worktree's files with the agent's tools.
 - **Every subagent prompt that touches code says**: "Call `mcp__serena__initial_instructions` first and use Serena's
   symbol tools to read and navigate code; grep only for discovery."
-- `serena-hooks` (`.claude/settings.json`) deny a third grep or code-file read in a row with a reminder to use the
-  symbol tools. Where `serena` is not installed the hooks do nothing; install it rather than work around them.
+- `serena-hooks` (`.claude/settings.json`) prompt a session to activate Serena when it starts and clean up when it ends.
+  Its `remind` hook stays out: it counts any Bash command with a `grep` in it, an output filter too, and denies the
+  third in a row. Where `serena` is not installed the hooks do nothing; install it.
 
 ## Agent Mail
 
